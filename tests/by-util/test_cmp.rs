@@ -6,6 +6,8 @@
 use rstest::rstest;
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
+use std::process::Stdio;
+use uutests::util::TestScenario;
 use uutests::{at_and_ts, new_ucmd};
 
 #[rstest]
@@ -220,6 +222,79 @@ fn cmp_max_bytes_and_skip(#[case] options: &[&str], #[case] code: i32, #[case] e
         .stdout_only(expected);
 }
 
+// The limit is reached while the shorter file still has bytes left, so there
+// is no EOF to report.
+#[test]
+fn cmp_max_bytes_before_eof() {
+    let (at, ts) = at_and_ts!();
+    at.write("abc", "abc");
+    at.write("xabc", "xabc");
+    ts.ucmd()
+        .args(&["-l", "-n", "2", "abc", "xabc"])
+        .fails_with_code(1)
+        .stdout_only("1 141 170\n2 142 141\n");
+}
+
+#[track_caller]
+fn assert_cmp(ts: &TestScenario, args: &[&str], stdin: Stdio, code: i32, stderr: &str) {
+    let result = ts.ucmd().args(args).set_stdin(stdin).run();
+    assert_eq!(result.code(), code, "{args:?}");
+    result.no_stdout().stderr_is(stderr);
+}
+
+#[test]
+fn cmp_quiet_bytes_limit() {
+    let (at, ts) = at_and_ts!();
+    for name in ["a", "ab", "b", "abc", "xabc"] {
+        at.write(name, name);
+    }
+    for (args, code) in [
+        (&["-s", "-n", "1", "a", "ab"][..], 0),
+        (&["-s", "-n", "2", "a", "ab"][..], 1),
+        (&["-s", "-n", "0", "a", "b"][..], 0),
+        (&["-s", "-i", "1:0", "xabc", "abc"][..], 0),
+        (&["-s", "-i", "1:0", "-n", "2", "xabc", "ab"][..], 0),
+    ] {
+        assert_cmp(&ts, args, Stdio::null(), code, "");
+    }
+    at.write("-", "zz");
+    for (args, stdin) in [
+        (&["-s", "-", "abc"][..], "abc"),
+        (&["-s", "-i", "0:1", "abc", "-"], "xabc"),
+    ] {
+        assert_cmp(&ts, args, at.open(stdin).into(), 0, "");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn cmp_directory_and_device_operands() {
+    let (at, ts) = at_and_ts!();
+    at.write("file", "a");
+    at.write("nul", "\0");
+    at.mkdir("dir");
+    // GNU cmp prints "Is a directory" here even with -s; only the status is checked.
+    ts.ucmd().args(&["-s", "file", "dir"]).fails_with_code(2);
+    for (args, code, stderr) in [
+        (
+            &["-n", "0", "file", "dir"][..],
+            2,
+            "cmp: dir: Is a directory\n",
+        ),
+        (&["-s", "-n", "1", "/dev/zero", "nul"][..], 0, ""),
+    ] {
+        assert_cmp(&ts, args, Stdio::null(), code, stderr);
+    }
+    let stdin = at.open(".").into();
+    assert_cmp(
+        &ts,
+        &["-n", "0", "file", "-"],
+        stdin,
+        2,
+        "cmp: -: Is a directory\n",
+    );
+}
+
 #[rstest]
 #[case::option(&["-i", "3", "a", "b"], 0)]
 // A smaller positional skip does not override -i
@@ -333,32 +408,35 @@ fn cmp_fast_paths() {
 
     // This test mimics one found in the GNU cmp test suite. It is used for
     // validating the /dev/null optimization.
-    at.make_file("a")
-        .set_len(14 * 1024 * 1024 * 1024 * 1024)
-        .unwrap();
+    let a_len = 14 * 1024 * 1024 * 1024 * 1024;
+    at.make_file("a").set_len(a_len).unwrap();
     at.make_file("b")
         .set_len(15 * 1024 * 1024 * 1024 * 1024)
         .unwrap();
 
     let dev_null = OpenOptions::new().write(true).open("/dev/null").unwrap();
 
-    let mut child = ts
-        .ucmd()
-        .args(&["a", "b"])
-        .set_stdout(dev_null)
-        .run_no_wait();
+    let limit = (a_len + 1).to_string();
+    for args in [&[][..], &["-i", "0"], &["-i", "1"], &["-n", &limit]] {
+        let mut child = ts
+            .ucmd()
+            .args(args)
+            .args(&["a", "b"])
+            .set_stdout(dev_null.try_clone().unwrap())
+            .run_no_wait();
 
-    for tries in 0..=MAX_TRIES {
-        assert!(
-            tries < MAX_TRIES,
-            "cmp took too long to run, /dev/null optimization probably not working"
-        );
-        if !child.is_alive() {
-            break;
+        for tries in 0..=MAX_TRIES {
+            assert!(
+                tries < MAX_TRIES,
+                "cmp {args:?} took too long to run, /dev/null optimization probably not working"
+            );
+            if !child.is_alive() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        child.wait().unwrap().code_is(1);
     }
-    child.wait().unwrap().code_is(1);
 
     // Two stdins should be equal
     ts.ucmd().args(&["-", "-"]).succeeds().no_output();
