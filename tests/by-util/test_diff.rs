@@ -20,6 +20,123 @@ fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str])
         .no_stdout();
 }
 
+const SIDE_BY_SIDE_CASES: [(&[u8], &[u8], i32); 9] = [
+    (b"alpha\n", b"alpha\n", 0),
+    (b"alpha\n", b"alpha\nbeta\n", 1),
+    (b"alpha\n", b"bravo\n", 1),
+    (b"alpha", b"alpha\n", 1),
+    (b"alpha", b"alpha", 0),
+    (b"\xff\n", b"\xfe\n", 1),
+    (b"", b"alpha\n", 1),
+    (b"alpha\n", b"", 1),
+    (b"", b"", 0),
+];
+
+#[test]
+fn side_by_side_exit_status() {
+    let (at, ts) = at_and_ts!();
+    for (left_content, right_content, code) in SIDE_BY_SIDE_CASES {
+        at.write_bytes("left", left_content);
+        at.write_bytes("right", right_content);
+        for options in [&["-y"][..], &["-y", "--width=40"]] {
+            ts.ucmd()
+                .args(options)
+                .args(&["left", "right"])
+                .run()
+                .code_is(code)
+                .no_stderr();
+        }
+    }
+}
+
+#[test]
+fn side_by_side_brief() {
+    let (at, ts) = at_and_ts!();
+    for (left_content, right_content, code) in SIDE_BY_SIDE_CASES {
+        at.write_bytes("left", left_content);
+        at.write_bytes("right", right_content);
+        let expected = if code == 1 {
+            "Files left and right differ\n"
+        } else {
+            ""
+        };
+        ts.ucmd()
+            .args(&["-y", "-q", "left", "right"])
+            .run()
+            .code_is(code)
+            .stdout_is(expected)
+            .no_stderr();
+    }
+}
+
+#[test]
+fn side_by_side_report_identical_files() {
+    let (at, ts) = at_and_ts!();
+    let identical = "Files left and right are identical\n";
+    for (left_content, right_content, code) in SIDE_BY_SIDE_CASES {
+        at.write_bytes("left", left_content);
+        at.write_bytes("right", right_content);
+        let result = ts.ucmd().args(&["-y", "-s", "left", "right"]).run();
+        result.code_is(code).no_stderr();
+        if code == 0 {
+            result.stdout_str_check(|stdout| stdout.ends_with(identical));
+        } else {
+            assert!(!result
+                .stdout()
+                .windows(identical.len())
+                .any(|window| window == identical.as_bytes()));
+        }
+    }
+}
+
+// In a directory comparison every pair of files gets its header, also when
+// the files are identical or empty.
+#[test]
+fn side_by_side_directories() {
+    let (at, ts) = at_and_ts!();
+    for dir in ["a", "b"] {
+        at.mkdir(dir);
+        at.write(format!("{dir}/same"), "same\n");
+        at.touch(format!("{dir}/empty"));
+    }
+    at.write("a/only", "x\n");
+    let s = std::path::MAIN_SEPARATOR;
+
+    ts.ucmd()
+        .args(&["-r", "-y", "-W", "30", "a", "b"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "diff -r -y -W 30 a{s}empty b{s}empty\n\
+             Only in a: only\n\
+             diff -r -y -W 30 a{s}same b{s}same\nsame\t\tsame\n"
+        ));
+
+    at.write("a/diff", "alpha\n");
+    at.write("b/diff", "bravo\n");
+    ts.ucmd()
+        .args(&["-r", "-y", "-W", "30", "a", "b"])
+        .fails_with_code(1)
+        .stdout_contains(format!("diff -r -y -W 30 a{s}diff b{s}diff\n"))
+        .stdout_contains(format!("diff -r -y -W 30 a{s}empty b{s}empty\n"));
+}
+
+#[test]
+fn side_by_side_missing_file() {
+    let (at, ts) = at_and_ts!();
+    at.write("left", "alpha\n");
+
+    #[cfg(not(windows))]
+    let error_message = "No such file or directory";
+    #[cfg(windows)]
+    let error_message = "The system cannot find the file specified.";
+
+    ts.ucmd()
+        .args(&["-y", "left", "right"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is(format!("diff: right: {error_message}\n"));
+}
+
 // The same file, then two files with the same content.
 #[rstest]
 fn no_differences_report_identical_files(
@@ -1491,7 +1608,7 @@ fn width_option_forms() {
             .arg("-y")
             .args(args)
             .args(&["w1", "w2"])
-            .succeeds()
+            .fails_with_code(1)
             .stderr_is("")
             // Note: GNU diff side-by-side format prints changed lines side-by-side
             // (e.g. "x     |\ty\n", see #396), while uutils side_diff currently emits
