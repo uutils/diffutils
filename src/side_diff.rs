@@ -6,7 +6,7 @@
 use core::cmp::{max, min};
 use diff::Result;
 use std::{io::Write, vec};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthChar;
 
 use crate::params::Params;
 use crate::utils::comparison_lines_inclusive;
@@ -32,8 +32,9 @@ impl<'a> From<&'a [u8]> for CharIter<'a> {
 }
 
 impl<'a> Iterator for CharIter<'a> {
-    // (bytes for the next char, visible width)
-    type Item = (&'a [u8], usize);
+    // (bytes for the next char, visible width). The width is None when the
+    // bytes are not a character.
+    type Item = (&'a [u8], Option<usize>);
 
     fn next(&mut self) -> Option<Self::Item> {
         let max = self.current.len().min(4);
@@ -62,12 +63,14 @@ impl<'a> Iterator for CharIter<'a> {
                     .current
                     .get(view.len()..)
                     .unwrap_or(&self.current[0..0]);
-                Some((view, UnicodeWidthStr::width(c)))
+                // A control character has no width, it does not move the column.
+                let width = c.chars().next().and_then(UnicodeWidthChar::width);
+                Some((view, Some(width.unwrap_or(0))))
             }
             Err(_) => {
                 // We did not find an utf-8 char within the next 4 bytes, return the single byte.
                 self.current = &self.current[1..];
-                Some((&view[..1], 1))
+                Some((&view[..1], None))
             }
         }
     }
@@ -135,115 +138,96 @@ fn format_tabs_and_spaces<T: Write>(
     Ok(())
 }
 
-fn process_half_line<T: Write>(
-    s: &[u8],
-    max_width: usize,
-    is_right: bool,
-    white_space_gutter: bool,
+// Print the text of one half of a row, cut at out_bound columns, and return
+// the column where the output stopped. indent is the column the half starts
+// at, a carriage return goes back to it.
+fn print_half_line<T: Write>(
+    line: &[u8],
+    indent: usize,
+    out_bound: usize,
     config: &Config,
     buf: &mut T,
-) -> std::io::Result<()> {
-    if s.is_empty() {
-        if !is_right {
-            format_tabs_and_spaces(
-                0,
-                max_width
-                    + if white_space_gutter {
-                        GUTTER_WIDTH_MIN
-                    } else {
-                        1
-                    },
-                config,
-                buf,
-            )?;
-        }
-
-        return Ok(());
-    }
-
-    if max_width > config.sdiff_half_width {
-        return Ok(());
-    }
-
-    if max_width > config.sdiff_column_two_offset && !is_right {
-        return Ok(());
-    }
-
+) -> std::io::Result<usize> {
     let expanded = config.expanded;
     let tab_size = config.tab_size;
-    let sdiff_column_two_offset = config.sdiff_column_two_offset;
-    let mut current_width = 0;
-    let iter = CharIter::from(s);
 
-    // the encoding will probably be compatible with utf8, so we can take advantage
-    // of that to get the size of the columns and iterate without breaking the encoding of anything.
-    // It seems like a good trade, since there is still a fallback in case it is not utf8.
-    // But I think it would be better if we used some lib that would allow us to handle this
-    // in the best way possible, in order to avoid overhead (currently 2 for loops are needed).
-    // There is a library called mcel (mcel.h) that is used in GNU diff, but the documentation
-    // about it is very scarce, nor is its use documented on the internet. In fact, from my
-    // research I didn't even find any information about it in the GNU lib's own documentation.
+    // in_position is the column the text has reached, out_position the one
+    // the output has. They part once something is cut.
+    let mut in_position: usize = 0;
+    let mut out_position: usize = 0;
 
-    for c in iter {
-        let (char, c_width) = c;
-
-        if current_width + c_width > max_width {
-            break;
-        }
-
+    for (char, width) in CharIter::from(line) {
         match char {
             b"\t" => {
-                if expanded && (current_width + tab_size - (current_width % tab_size)) <= max_width
-                {
-                    let mut spaces = tab_size - (current_width % tab_size);
-                    while spaces > 0 {
-                        buf.write_all(b" ")?;
-                        current_width += 1;
-                        spaces -= 1;
+                let spaces = tab_size - in_position % tab_size;
+
+                if in_position == out_position {
+                    let tabstop = out_position.saturating_add(spaces);
+
+                    if expanded {
+                        while out_position < min(tabstop, out_bound) {
+                            buf.write_all(b" ")?;
+                            out_position += 1;
+                        }
+                    } else if tabstop < out_bound {
+                        out_position = tabstop;
+                        buf.write_all(b"\t")?;
                     }
-                } else if current_width + tab_size - (current_width % tab_size) <= max_width {
-                    buf.write_all(b"\t")?;
-                    current_width += tab_size - (current_width % tab_size);
                 }
+
+                in_position = in_position.saturating_add(spaces);
             }
             b"\n" => {
                 break;
             }
             b"\r" => {
                 buf.write_all(b"\r")?;
-                format_tabs_and_spaces(0, sdiff_column_two_offset, config, buf)?;
-                current_width = 0;
+                format_tabs_and_spaces(0, indent, config, buf)?;
+                in_position = 0;
+                out_position = 0;
             }
-            b"\0" | b"\x07" | b"\x0C" | b"\x0B" => {
-                buf.write_all(char)?;
+            b"\x08" => {
+                if in_position != 0 {
+                    in_position -= 1;
+
+                    if in_position < out_bound {
+                        if out_position <= in_position {
+                            // make up for a tab that was cut
+                            while out_position < in_position {
+                                buf.write_all(b" ")?;
+                                out_position += 1;
+                            }
+                        } else {
+                            out_position = in_position;
+                            buf.write_all(char)?;
+                        }
+                    }
+                }
             }
-            _ => {
-                buf.write_all(char)?;
-                current_width += c_width;
+            b"\0" | b"\x0C" | b"\x0B" => {
+                if in_position < out_bound {
+                    buf.write_all(char)?;
+                }
             }
+            _ => match width {
+                Some(width) => {
+                    in_position = in_position.saturating_add(width);
+
+                    if in_position <= out_bound {
+                        out_position = in_position;
+                        buf.write_all(char)?;
+                    }
+                }
+                None => {
+                    if in_position < out_bound {
+                        buf.write_all(char)?;
+                    }
+                }
+            },
         }
     }
 
-    // gnu sdiff do not tabulate the hole empty right line, instead, just keep the line empty
-    if !is_right {
-        // we always sum + 1 or + GUTTER_WIDTH_MIN cause we want to expand
-        // up to the third column of the gutter column if the gutter is gutter white space,
-        // otherwise we can expand to only the first column of the gutter middle column, cause
-        // the next is the sep char
-        format_tabs_and_spaces(
-            current_width,
-            max_width
-                + if white_space_gutter {
-                    GUTTER_WIDTH_MIN
-                } else {
-                    1
-                },
-            config,
-            buf,
-        )?;
-    }
-
-    Ok(())
+    Ok(out_position)
 }
 
 fn push_output<T: Write>(
@@ -258,7 +242,6 @@ fn push_output<T: Write>(
         return Ok(());
     }
 
-    let white_space_gutter = symbol == b' ';
     let half_width = config.sdiff_half_width;
     let column_two_offset = config.sdiff_column_two_offset;
     let separator_pos = config.separator_pos;
@@ -274,33 +257,26 @@ fn push_output<T: Write>(
     //     put_new_line = put_new_line || (right_ln.last() == Some(&b'\n'));
     // }
 
-    process_half_line(
-        left_ln,
-        half_width,
-        false,
-        white_space_gutter,
-        config,
-        output,
-    )?;
-    if symbol != b' ' {
-        // the diff always want to put all tabs possible in the usable are,
-        // even in the middle space between the gutters if possible.
+    // Every padding starts at the column the output is at, so a short or a
+    // blank left line never leaves the right one out of place.
+    let mut column = 0;
 
-        // Pad to the middle of the gutter so the marker doesn't drift on wider gutters (#269).
-        format_tabs_and_spaces(half_width + 1, separator_pos, config, output)?;
-        output.write_all(&[symbol])?;
-        if !right_ln.is_empty() {
-            format_tabs_and_spaces(separator_pos + 1, column_two_offset, config, output)?;
-        }
+    if !left_ln.is_empty() {
+        column = print_half_line(left_ln, 0, half_width, config, output)?;
     }
-    process_half_line(
-        right_ln,
-        half_width,
-        true,
-        white_space_gutter,
-        config,
-        output,
-    )?;
+
+    if symbol != b' ' {
+        // The marker sits at the middle of the gutter.
+        format_tabs_and_spaces(column, separator_pos, config, output)?;
+        output.write_all(&[symbol])?;
+        column = separator_pos + 1;
+    }
+
+    // A blank right line is not padded, the row ends where it is.
+    if !right_ln.is_empty() && right_ln[0] != b'\n' {
+        format_tabs_and_spaces(column, column_two_offset, config, output)?;
+        print_half_line(right_ln, column_two_offset, half_width, config, output)?;
+    }
 
     if put_new_line {
         writeln!(output)?;
@@ -407,152 +383,66 @@ mod tests {
         }
     }
 
-    mod process_half_line {
+    mod print_half_line {
         use super::*;
 
-        fn create_test_config(expanded: bool, tab_size: usize) -> Config {
-            Config {
-                sdiff_half_width: 30,
-                sdiff_column_two_offset: 60,
-                tab_size,
-                expanded,
-                separator_pos: 15,
-            }
-        }
-
         #[rstest]
-        #[case::empty_line_left_expanded_false(b"", 10, false, false, false, b"\t\t   ")]
-        #[case::tabs_unexpanded(b"\tabc", 8, false, false, false, b"\tabc\t ")]
-        #[case::utf8_multibyte("😉😉😉".as_bytes(), 3, false, false, false, "😉\t".as_bytes())]
-        #[case::newline_handling(b"abc\ndef", 5, false, false, false, b"abc\t  ")]
-        #[case::carriage_return(
-            b"\rxyz",
-            5,
-            true,
+        #[case::text_that_fits(b"abc", 0, 10, false, b"abc", 3)]
+        #[case::empty_line(b"", 0, 10, false, b"", 0)]
+        #[case::stops_at_the_newline(b"abc\ndef", 0, 10, false, b"abc", 3)]
+        #[case::cut_at_the_bound(b"abcdef", 0, 4, false, b"abcd", 4)]
+        #[case::zero_bound(b"abc", 0, 0, false, b"", 0)]
+        #[case::tab_inside_the_bound(b"a\tb", 0, 16, false, b"a\tb", 9)]
+        // The text after a cut tab is past the bound, even without the tab.
+        #[case::tab_reaching_the_bound(b"a\tb", 0, 8, false, b"a", 1)]
+        #[case::leading_tab_reaching_the_bound(b"\tab", 0, 8, false, b"", 0)]
+        #[case::only_the_first_cut_tab_counts(b"a\t\t\tb", 0, 12, false, b"a\t", 8)]
+        #[case::expanded_tab(b"a\tb", 0, 16, true, b"a       b", 9)]
+        #[case::expanded_tab_stops_at_the_bound(b"a\tb", 0, 5, true, b"a    ", 5)]
+        #[case::wide_characters("日本語".as_bytes(), 0, 5, false, "日本".as_bytes(), 4)]
+        #[case::zero_width_character_at_the_bound(
+            "abc\u{301}d".as_bytes(),
+            0,
+            3,
             false,
-            false,
-            &[b"\r".as_slice(), &[b'\t'; 15], b"xyz"].concat()
+            "abc\u{301}".as_bytes(),
+            3
         )]
-        #[case::exact_width_fit(b"abcd", 4, false, false, true, b"abcd ")]
-        // ISO-8859-1
-        #[case::non_utf8_bytes(b"caf\xE9", 5, false, false, false, b"caf\xE9  ")]
-        // UTF-32LE, 4 bytes per char: 'c', 'a', 'f', 'é'
-        #[case::non_utf8_bytes_ignore_padding_bytes(
-            b"c\0\0\0a\0\0\0f\0\0\0\xE9\0\0\0",
-            6,
-            false,
-            false,
-            false,
-            b"c\0\0\0a\0\0\0f\0\0\0\xE9\0\0\0   "
-        )]
-        // GB18030: \xA8\x80 is 'é', the cut breaks its encoding
-        #[case::non_utf8_non_preserve_ascii_bytes_cut(
-            b"caf\xA8\x80",
-            4,
-            false,
-            false,
-            false,
-            b"caf\xA8 "
-        )]
-        #[case::mixed_tabs_spaces(b"\t  \t", 10, false, false, false, b"\t  \t   ")]
-        #[case::overflow_multibyte("日本語".as_bytes(), 5, false, false, false, "日本  ".as_bytes())]
-        #[case::white_space_gutter(b"abc", 3, false, true, false, b"abc\t  ")]
-        #[case::expanded_true(b"abc", 10, false, false, true, b"abc        ")]
-        #[case::expanded_true_with_gutter(b"abc", 10, false, true, true, b"abc          ")]
-        #[case::width0_chars(b"abc\0\x0B\x07\x0C", 4, false, false, false, b"abc\0\x0B\x07\x0C\t ")]
-        #[case::left_empty_white_space_gutter(b"", 9, false, true, false, b"\t\t\t")]
-        #[case::s_size_eq_max_width_p1(b"abcdefghij", 10, false, false, false, b"abcdefghij ")]
-        #[case::mixed_tabs_and_spaces_inversion(b" \t \t ", 10, false, false, false, b" \t \t   ")]
-        #[case::expanded_with_tabs(b" \t \t ", 10, false, false, true, b"           ")]
-        #[case::expanded_with_tabs_and_space_gutter(
-            b" \t \t ",
-            10,
-            false,
-            true,
-            true,
-            b"             "
-        )]
-        #[case::zero_width_unicode_chars(
-            "\u{200B}".as_bytes(),
-            10,
-            false,
-            false,
-            false,
-            "\u{200B}\t\t   ".as_bytes()
-        )]
-        #[case::multiple_carriage_returns(
-            b"\r\r",
-            10,
-            false,
-            false,
-            false,
-            &[b"\r".as_slice(), &[b'\t'; 15], b"\r", &[b'\t'; 17], b"   "].concat()
-        )]
-        #[case::multiple_carriage_returns_is_right_true(
-            b"\r\r",
-            10,
-            true,
-            false,
-            false,
-            &[b"\r".as_slice(), &[b'\t'; 15], b"\r", &[b'\t'; 15]].concat()
-        )]
-        #[case::mixed_invalid_utf8_with_valid(
-            b"abc\xFF\xFEdef",
-            10,
-            false,
-            false,
-            false,
-            b"abc\xFF\xFEdef   "
-        )]
-        #[case::max_width_zero(b"foo bar", 0, false, false, false, b" ")]
-        #[case::line_only_with_tabs(b"\t\t\t", 10, false, false, false, b"\t\t   ")]
-        #[case::tabs_expanded(b"\t\t\t", 12, false, false, true, &b" ".repeat(13))]
-        #[case::mixed_tabs(b"a\tb\tc\t", 10, false, false, false, b"a\tb\tc  ")]
-        #[case::mixed_tabs_with_gutter(b"a\tb\tc\t", 10, false, true, false, b"a\tb\tc\t ")]
-        #[case::mixed_tabs_expanded(b"a\tb\tc\t", 10, false, false, true, b"a   b   c  ")]
-        #[case::mixed_tabs_expanded_with_gutter(
-            b"a\tb\tc\t",
-            10,
-            false,
-            true,
-            true,
-            b"a   b   c    "
-        )]
-        #[case::break_if_invalid_max_width(b"a\tb\tc\t", 61, false, true, true, b"")]
-        #[case::new_line(b"abc", 10, false, false, false, b"abc\t\t   ")]
+        // Bytes that are not a character take no column.
+        #[case::invalid_byte_inside_the_bound(b"caf\xE9!", 0, 4, false, b"caf\xE9!", 4)]
+        #[case::invalid_byte_at_the_bound(b"cafe\xE9", 0, 4, false, b"cafe", 4)]
+        #[case::control_characters(b"a\0\x0C\x0B\x07b", 0, 2, false, b"a\0\x0C\x0B\x07b", 2)]
+        #[case::carriage_return_left(b"ab\rcd", 0, 10, false, b"ab\rcd", 2)]
+        #[case::carriage_return_right(b"ab\rcd", 16, 10, false, b"ab\r\t\tcd", 2)]
+        #[case::carriage_return_right_expanded(b"ab\rcd", 3, 10, true, b"ab\r   cd", 2)]
+        #[case::carriage_return_starts_the_bound_over(b"abcdef\rghi", 0, 4, false, b"abcd\rghi", 3)]
+        #[case::backspace(b"ab\x08c", 0, 10, false, b"ab\x08c", 2)]
+        #[case::backspace_at_start(b"\x08a", 0, 10, false, b"a", 1)]
+        #[case::backspace_after_a_cut_tab(b"a\t\x08b", 0, 8, false, b"a      b", 8)]
         fn output(
             #[case] line: &[u8],
-            #[case] max_width: usize,
-            #[case] is_right: bool,
-            #[case] white_space_gutter: bool,
+            #[case] indent: usize,
+            #[case] out_bound: usize,
             #[case] expanded: bool,
             #[case] expected: &[u8],
+            #[case] expected_column: usize,
         ) {
-            let config = create_test_config(expanded, DEF_TAB_SIZE);
+            let config = Config {
+                sdiff_half_width: out_bound,
+                sdiff_column_two_offset: indent,
+                tab_size: 8,
+                expanded,
+                separator_pos: 0,
+            };
             let mut buf = vec![];
-            process_half_line(
-                line,
-                max_width,
-                is_right,
-                white_space_gutter,
-                &config,
-                &mut buf,
-            )
-            .unwrap();
+            let column = print_half_line(line, indent, out_bound, &config, &mut buf).unwrap();
             assert_eq!(buf, expected);
-        }
-
-        #[test]
-        fn test_right_line_padding() {
-            let config = create_test_config(false, DEF_TAB_SIZE);
-            let mut buf = vec![];
-            process_half_line(b"xyz", 5, true, true, &config, &mut buf).unwrap();
-            assert_eq!(buf.len(), 3);
+            assert_eq!(column, expected_column);
         }
     }
 
     mod push_output {
-        // almost all behavior of the push_output was tested with tests on process_half_line
+        // almost all behavior of the push_output was tested with tests on print_half_line
 
         use super::*;
 
@@ -728,6 +618,64 @@ mod tests {
             for (word, count) in words {
                 assert_eq!(contains_string(&output, word), *count, "{word:?}");
             }
+        }
+
+        #[rstest]
+        #[case::common_lines(
+            "a\nb\nc\n",
+            "a\nB\nc\n",
+            40,
+            false,
+            "a\t\t\ta\nb\t\t   <\n\t\t   >\tB\nc\t\t\tc\n"
+        )]
+        #[case::common_lines_expanded(
+            "a\nb\nc\n",
+            "a\nB\nc\n",
+            40,
+            true,
+            &format!("{0:24}a\n{1:19}<\n{2:19}>    B\n{3:24}c\n", "a", "b", "", "c")
+        )]
+        #[case::common_blank_line(
+            "a\n\nc\n",
+            "a\n\nc\n",
+            130,
+            false,
+            "a\t\t\t\t\t\t\t\ta\n\nc\t\t\t\t\t\t\t\tc\n"
+        )]
+        #[case::common_blank_line_expanded(
+            "a\n\nc\n",
+            "a\n\nc\n",
+            40,
+            true,
+            &format!("{0:24}a\n\n{1:24}c\n", "a", "c")
+        )]
+        #[case::tab_reaching_the_end_of_the_right_half(
+            "  \tspaces\n",
+            "\t\t tabs\n",
+            40,
+            false,
+            "  \tspaces\t   <\n\t\t   >\t\t\n"
+        )]
+        fn rows(
+            #[case] from_file: &str,
+            #[case] to_file: &str,
+            #[case] width: usize,
+            #[case] expand_tabs: bool,
+            #[case] expected: &str,
+        ) {
+            let params = Params {
+                width,
+                expand_tabs,
+                ..generate_params()
+            };
+            let mut output = vec![];
+            diff(
+                from_file.as_bytes(),
+                to_file.as_bytes(),
+                &mut output,
+                &params,
+            );
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
         }
 
         // Regression for #269: the `-y` marker must sit at the gutter middle at any width.

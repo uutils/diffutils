@@ -45,7 +45,7 @@ fn no_differences_side_by_side() {
     ts.ucmd()
         .args(&["-y", "--width=40", "file1", "file2"])
         .succeeds()
-        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+        .stdout_is("foo\t\t\tfoo\nbar\t\t\tbar\n");
 }
 
 // Ifdef output of two identical files is the file itself.
@@ -77,7 +77,7 @@ fn same_file_prints_lines() {
     ts.ucmd()
         .args(&["-y", "--width=40", "file1", "file1"])
         .succeeds()
-        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+        .stdout_is("foo\t\t\tfoo\nbar\t\t\tbar\n");
     ts.ucmd()
         .args(&["-u", "file1", "file1"])
         .succeeds()
@@ -101,7 +101,7 @@ fn stdin_twice_side_by_side_prints_lines() {
         .args(&["-y", "--width=40", "-", "-"])
         .pipe_in("foo\nbar\n")
         .succeeds()
-        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+        .stdout_is("foo\t\t\tfoo\nbar\t\t\tbar\n");
 }
 
 #[test]
@@ -1416,7 +1416,7 @@ fn ignore_case() {
     ts.ucmd()
         .args(&["-i", "-y", "--width=40", "i1", "i2"])
         .succeeds()
-        .stdout_is("Funky Stuff\t   fUNKy stuFf\n");
+        .stdout_is("Funky Stuff\t\tfUNKy stuFf\n");
 
     // Unicode case folding: in UTF-8 locale, Unicode characters are folded
     let (at, ts) = at_and_ts!();
