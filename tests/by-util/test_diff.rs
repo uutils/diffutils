@@ -139,6 +139,56 @@ fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&st
         .stdout_is("Files file1 and file2 differ\n");
 }
 
+#[test]
+fn short_option_clusters_match_split_options() {
+    let (at, ts) = at_and_ts!();
+    at.write("left", "a\tb\n");
+    at.write("right", "a b\n");
+
+    let equivalent = |cluster: &[&str], split: &[&str], other: &str| {
+        let run = |options: &[&str]| ts.ucmd().args(options).args(&["left", other]).run();
+        let clustered = run(cluster);
+        let separate = run(split);
+        assert_eq!(clustered.code(), separate.code(), "{cluster:?}");
+        assert_eq!(clustered.stdout(), separate.stdout(), "{cluster:?}");
+        assert_eq!(clustered.stderr(), separate.stderr(), "{cluster:?}");
+        clustered
+    };
+
+    for (cluster, split, expected_code) in [
+        (&["-cc"][..], &["-c", "-c"][..], 1),
+        (&["-ee"], &["-e", "-e"], 1),
+        (&["-qq"], &["-q", "-q"], 1),
+        (&["-ss"], &["-s", "-s"], 1),
+        (&["-tt"], &["-t", "-t"], 1),
+        (&["-uu"], &["-u", "-u"], 1),
+        (&["-cqt"], &["-c", "-q", "-t"], 1),
+        (&["-eqs"], &["-e", "-q", "-s"], 1),
+        (&["-qst"], &["-q", "-s", "-t"], 1),
+        (&["-uqt"], &["-u", "-q", "-t"], 1),
+        (&["-cu"], &["-c", "-u"], 2),
+        (&["-uc"], &["-u", "-c"], 2),
+        (&["-eu"], &["-e", "-u"], 2),
+        (&["-c", "-ut"], &["-c", "-u", "-t"], 2),
+        (&["-ut", "-c"], &["-u", "-t", "-c"], 2),
+    ] {
+        let clustered = equivalent(cluster, split, "right");
+        assert_eq!(clustered.code(), expected_code, "{cluster:?}");
+    }
+
+    at.write("same", "a\tb\n");
+    let identical = "Files left and same are identical\n";
+    for (cluster, split) in [
+        (&["-ss"][..], &["-s", "-s"][..]),
+        (&["-qs"], &["-q", "-s"]),
+        (&["-ys"], &["-y", "-s"]),
+    ] {
+        let clustered = equivalent(cluster, split, "same");
+        assert_eq!(clustered.code(), 0, "{cluster:?}");
+        assert!(clustered.stdout_str().ends_with(identical), "{cluster:?}");
+    }
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).
