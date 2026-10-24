@@ -295,6 +295,32 @@ fn cmp_directory_and_device_operands() {
     );
 }
 
+#[test]
+#[cfg(unix)]
+fn cmp_bytes_limit_with_open_pipe() {
+    let (at, ts) = at_and_ts!();
+    at.write("file", "abcde");
+
+    let mut child = ts
+        .ucmd()
+        .args(&["-n", "5", "-", "file"])
+        .set_stdin(Stdio::piped())
+        .set_stdout(Stdio::null())
+        .run_no_wait();
+    // The write end stays open, so another read would block.
+    child.write_in("abcde");
+
+    for _ in 0..500 {
+        if !child.is_alive() {
+            child.wait().unwrap().code_is(0);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill();
+    panic!("cmp -n 5 kept reading after the limit");
+}
+
 #[rstest]
 #[case::option(&["-i", "3", "a", "b"], 0)]
 // A smaller positional skip does not override -i
