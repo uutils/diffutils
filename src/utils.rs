@@ -176,6 +176,17 @@ pub fn line_prefix<'a>(prefix: &'a [u8], line: &[u8], params: &Params) -> &'a [u
     }
 }
 
+/// Returns true if any line in the given iterator is not empty.
+///
+/// `-B`/`--ignore-blank-lines` ignores a hunk only when all of its lines are empty.
+pub fn has_non_blank_lines<I, T>(lines: I) -> bool
+where
+    I: IntoIterator<Item = T>,
+    T: AsRef<[u8]>,
+{
+    lines.into_iter().any(|l| !l.as_ref().is_empty())
+}
+
 /// Quotes a file name for the headers of the diff output: a name containing
 /// spaces, double quotes, backslashes, control characters or non-ASCII bytes
 /// is written between double quotes with C-style escapes, other names are

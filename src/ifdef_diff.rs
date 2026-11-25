@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use crate::params::Params;
-use crate::utils::do_write_line;
+use crate::utils::{do_write_line, has_non_blank_lines};
 
 fn write_lines(output: &mut Vec<u8>, lines: &[&[u8]], expand_tabs: bool, tabsize: usize) {
     for &line in lines {
@@ -31,7 +31,17 @@ fn flush_hunk(
     ifdef_name: &[u8],
     expand_tabs: bool,
     tabsize: usize,
+    ignore_blank_lines: bool,
 ) -> bool {
+    // With `-B`, a hunk of blank lines only is not a difference: print it as common lines.
+    if ignore_blank_lines
+        && !has_non_blank_lines(current_expected.iter().chain(current_actual.iter()))
+    {
+        write_lines(output, current_expected, expand_tabs, tabsize);
+        current_expected.clear();
+        current_actual.clear();
+        return false;
+    }
     match (!current_expected.is_empty(), !current_actual.is_empty()) {
         (true, false) => {
             write_directive(output, b"#ifndef ", ifdef_name, None);
@@ -112,6 +122,7 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
                         ifdef_name,
                         params.expand_tabs,
                         params.tabsize,
+                        params.ignore_blank_lines,
                     );
                     write_lines(&mut output, &[line1], params.expand_tabs, params.tabsize);
                 }
@@ -128,6 +139,7 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
         ifdef_name,
         params.expand_tabs,
         params.tabsize,
+        params.ignore_blank_lines,
     );
 
     (output, differs)
