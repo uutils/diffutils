@@ -1541,3 +1541,104 @@ fn unified_missing_newline_deletions_first() {
             s.ends_with("@@ -1 +1,2 @@\n-1\n\\ No newline at end of file\n+0\n+1\n")
         });
 }
+
+#[test]
+fn ignore_blank_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "a\n\nb\n");
+    at.write("b", "a\nb\n");
+    for option in ["-B", "--ignore-blank-lines"] {
+        for format in [&[][..], &["-u"], &["-c"], &["-e"], &["-q"]] {
+            ts.ucmd()
+                .arg(option)
+                .args(format)
+                .args(&["a", "b"])
+                .succeeds()
+                .no_stdout();
+        }
+    }
+    // Bug#18402: non-blank changes without a final newline are still reported.
+    at.write("c", "a");
+    at.write("d", "b");
+    ts.ucmd()
+        .arg("-B")
+        .args(&["c", "d"])
+        .fails_with_code(1)
+        .stdout_is(
+            "1c1\n< a\n\\ No newline at end of file\n---\n> b\n\\ No newline at end of file\n",
+        );
+}
+
+#[test]
+fn ignore_blank_lines_whitespace_not_ignored() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "a\n \nb\n");
+    at.write("b", "a\nb\n");
+    ts.ucmd()
+        .arg("-B")
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .stdout_is("2d1\n<  \n");
+}
+
+#[test]
+fn ignore_blank_lines_missing_newline_at_eof() {
+    let (at, ts) = at_and_ts!();
+    // Common context line at EOF with missing trailing newline.
+    at.write("a", "a\n\nb");
+    at.write("b", "a\nb");
+    for format in [&[][..], &["-u"], &["-c"]] {
+        ts.ucmd()
+            .arg("-B")
+            .args(format)
+            .args(&["a", "b"])
+            .succeeds()
+            .no_stdout();
+    }
+}
+
+#[test]
+fn ignore_blank_lines_with_real_change_in_same_hunk() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "a\n\nb\n");
+    at.write("b", "a\nx\n");
+    ts.ucmd()
+        .arg("-B")
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .stdout_is("2,3c2\n< \n< b\n---\n> x\n");
+}
+
+#[test]
+fn ignore_blank_lines_side_by_side() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "a\n\nb\n");
+    at.write("b", "a\nb\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "-B", "a", "b"])
+        .succeeds()
+        .stdout_is("a\t\t   a\n\t\t   (\nb\t\t   b\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "-B", "b", "a"])
+        .succeeds()
+        .stdout_is("a\t\t   a\n\t\t   )\t\nb\t\t   b\n");
+}
+
+#[test]
+fn ignore_blank_lines_side_by_side_with_real_change_in_same_hunk() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "a\n\nb\n");
+    at.write("b", "a\nx\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "-B", "a", "b"])
+        .run()
+        .stdout_is("a\t\t   a\n\t\t   <\nb\t\t   <\n\t\t   >\tx\n");
+
+    // A blank line elsewhere is still ignored.
+    at.write("c", "a\nb\n\nc\n");
+    at.write("d", "a\nx\nb\nc\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "-B", "c", "d"])
+        .run()
+        .stdout_is("a\t\t   a\n\t\t   >\tx\nb\t\t   b\n\t\t   (\nc\t\t   c\n");
+}
