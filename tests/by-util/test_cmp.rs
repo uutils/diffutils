@@ -421,3 +421,61 @@ fn cmp_difference_term_follows_messages_locale(
         .fails_with_code(1)
         .stdout_is(format!("a b differ: {term} 1, line 1\n"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error() {
+    use std::fs::File;
+    let (at, ts) = at_and_ts!();
+    at.write("a", "left\n");
+    at.write("b", "right\n");
+
+    ts.ucmd()
+        .args(&["a", "b"])
+        .set_stdout(File::create("/dev/full").unwrap())
+        .fails_with_code(2)
+        .stderr_is("cmp: standard output: No space left on device\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_verbose() {
+    use std::fs::File;
+    let (at, ts) = at_and_ts!();
+    at.write("a", "left\n");
+    at.write("b", "right\n");
+
+    ts.ucmd()
+        .args(&["-l", "a", "b"])
+        .set_stdout(File::create("/dev/full").unwrap())
+        .fails_with_code(2)
+        .stderr_is("cmp: standard output: No space left on device\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_help() {
+    use std::fs::File;
+    let (_at, ts) = at_and_ts!();
+
+    ts.ucmd()
+        .arg("--help")
+        .set_stdout(File::create("/dev/full").unwrap())
+        .fails_with_code(2)
+        .stderr_is("cmp: standard output: No space left on device\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn multicall_write_error() {
+    use std::fs::File;
+    use std::process::Command;
+
+    let output = Command::new(crate::TESTS_BINARY)
+        .stdout(File::create("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(134));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Expected utility name as second argument, got nothing."));
+}

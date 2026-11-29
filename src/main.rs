@@ -44,10 +44,20 @@ fn name(binary_path: &Path) -> &OsStr {
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage(name: &str) {
-    println!("{name} {VERSION} (multi-call binary)\n");
-    println!("Usage: {name} [function [arguments...]]\n");
-    println!("Currently defined functions:\n");
-    println!("    cmp, diff\n");
+    let s = format!(
+        "{name} {VERSION} (multi-call binary)\n\nUsage: {name} [function [arguments...]]\n\nCurrently defined functions:\n\n    cmp, diff\n"
+    );
+    let mut out = std::io::stdout().lock();
+    let written = std::io::Write::write_all(&mut out, s.as_bytes())
+        .and_then(|()| std::io::Write::flush(&mut out));
+    if let Err(e) = written {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr().lock(),
+                format_args!("{name}: standard output: {e}\n"),
+            );
+        }
+    }
 }
 
 fn second_arg_error(name: &OsStr) -> ! {
