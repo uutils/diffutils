@@ -375,6 +375,10 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
                 &params.to.to_string_lossy()
             };
 
+            stdout
+                .flush()
+                .map_err(|e| stdout_error(&params.executable, &e))?;
+
             report_eof(at_byte, at_line, start_of_line, eof_on, params);
             return Ok(Cmp::Different);
         }
