@@ -6,7 +6,7 @@
 use crate::color::{colorize, ColorWhen, Palette, PaletteError};
 use crate::params::{parse_params, Format, MissingFile, Params};
 use crate::utils::report_failure_to_read_input_file;
-use crate::{context_diff, dir_diff, ed_diff, normal_diff, side_diff, unified_diff};
+use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
 use std::env::ArgsOs;
 use std::ffi::OsString;
 use std::fs;
@@ -144,6 +144,13 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         return Outcome::Trouble;
     }
 
+    // identical contents need no diff, unless side by side output shows their
+    // lines or an ed script warns about a missing newline
+    if from_content == to_content && !matches!(params.format, Format::SideBySide | Format::Ed) {
+        maybe_report_identical_files();
+        return Outcome::Identical;
+    }
+
     if !params.text && (is_binary(&from_content) || is_binary(&to_content)) {
         if from_content == to_content {
             maybe_report_identical_files();
@@ -166,18 +173,18 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         ..params.clone()
     };
 
+    let mut ifdef_differs = false;
     // run diff
     let result: Vec<u8> = match params.format {
         Format::Normal => normal_diff::diff(&from_content, &to_content, params),
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
         Format::Context => context_diff::diff(&from_content, &to_content, params),
-        Format::Ed => match ed_diff::diff(&from_content, &to_content, params) {
-            Ok(result) => result,
-            Err(error) => {
-                eprintln!("{error}");
-                return Outcome::Trouble;
-            }
-        },
+        Format::Ed => ed_diff::diff(&from_content, &to_content, params),
+        Format::Ifdef => {
+            let (res, differs) = ifdef_diff::diff(&from_content, &to_content, params);
+            ifdef_differs = differs;
+            res
+        }
         // Side by side output is streamed, unless a header may have to come
         // first.
         Format::SideBySide => match header {
@@ -185,7 +192,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             Some(header) => {
                 let mut output = Vec::new();
                 let result = side_diff::diff(&from_content, &to_content, &mut output, params);
-                if !result.is_empty() {
+                let differs = !result.is_empty();
+                if differs {
                     output.splice(0..0, header.iter().copied());
                 }
                 if stdout().write_all(&output).is_err() {
@@ -195,10 +203,17 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             }
         },
     };
-    if params.brief && !result.is_empty() {
-        print_files_differ("Files", params);
+    let differs = if params.format == Format::Ifdef {
+        ifdef_differs
+    } else {
+        !result.is_empty()
+    };
+    if params.brief {
+        if differs {
+            print_files_differ("Files", params);
+        }
     } else if params.format != Format::SideBySide {
-        let header = if result.is_empty() {
+        let header = if !differs {
             &[][..]
         } else {
             header.unwrap_or_default()
@@ -222,7 +237,26 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             return Outcome::Trouble;
         }
     }
-    if result.is_empty() {
+    // An ed script cannot say that a file's last line lacks its newline, so,
+    // like GNU diff, write the script anyway, then warn about each such file
+    // and report trouble.
+    if params.format == Format::Ed {
+        let mut missing_newline = false;
+        for (name, content) in [(&params.from, &from_content), (&params.to, &to_content)] {
+            if content.last().is_some_and(|&byte| byte != b'\n') {
+                eprintln!(
+                    "{}: {}: No newline at end of file\n",
+                    params.executable.to_string_lossy(),
+                    name.to_string_lossy()
+                );
+                missing_newline = true;
+            }
+        }
+        if missing_newline {
+            return Outcome::Trouble;
+        }
+    }
+    if !differs {
         maybe_report_identical_files();
         Outcome::Identical
     } else {
