@@ -80,9 +80,13 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             );
         }
     };
+    // Side by side and ifdef output print the lines of identical files, so
+    // they still need the contents.
+    let prints_identical_lines = matches!(params.format, Format::SideBySide | Format::Ifdef);
     // if from and to are the same file, no need to perform any comparison
     if params.from == "-" && params.to == "-"
-        || same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
+        || !prints_identical_lines
+            && same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
     {
         maybe_report_identical_files();
         return Outcome::Identical;
@@ -132,9 +136,9 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         return Outcome::Trouble;
     }
 
-    // identical contents need no diff, unless side by side output shows their
-    // lines or an ed script warns about a missing newline
-    if from_content == to_content && !matches!(params.format, Format::SideBySide | Format::Ed) {
+    // identical contents need no diff, unless side by side or ifdef output
+    // shows their lines or an ed script warns about a missing newline
+    if from_content == to_content && !prints_identical_lines && params.format != Format::Ed {
         maybe_report_identical_files();
         return Outcome::Identical;
     }

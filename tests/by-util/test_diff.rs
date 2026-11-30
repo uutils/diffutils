@@ -48,6 +48,42 @@ fn no_differences_side_by_side() {
         .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
 }
 
+// Ifdef output of two identical files is the file itself.
+#[test]
+fn no_differences_ifdef() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    at.write("file2", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "-s", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\nFiles file1 and file2 are identical\n");
+}
+
+// Comparing a file with itself still prints its lines in side by side and
+// ifdef output.
+#[test]
+fn same_file_prints_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+    ts.ucmd()
+        .args(&["-u", "file1", "file1"])
+        .succeeds()
+        .no_stdout();
+}
+
 #[rstest]
 fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
