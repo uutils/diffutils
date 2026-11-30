@@ -475,7 +475,15 @@ fn multicall_write_error() {
         .stdout(File::create("/dev/full").unwrap())
         .output()
         .unwrap();
-    assert_ne!(output.status.code(), Some(134));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Expected utility name as second argument, got nothing."));
+    let name = std::path::Path::new(crate::TESTS_BINARY)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "Expected utility name as second argument, got nothing.\n{name}: standard output: No space left on device\n"
+        )
+    );
 }

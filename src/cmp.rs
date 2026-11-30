@@ -313,9 +313,17 @@ pub enum Cmp {
     Different,
 }
 
-pub fn cmp(params: &Params) -> Result<Cmp, String> {
-    let mut from = prepare_reader(&params.from, &params.skip_a, params)?;
-    let mut to = prepare_reader(&params.to, &params.skip_b, params)?;
+#[derive(Debug)]
+pub enum CmpError {
+    /// A reader that went away, as with `| head`.
+    BrokenPipe,
+    Message(String),
+}
+
+pub fn cmp(params: &Params) -> Result<Cmp, CmpError> {
+    let mut from =
+        prepare_reader(&params.from, &params.skip_a, params).map_err(CmpError::Message)?;
+    let mut to = prepare_reader(&params.to, &params.skip_b, params).map_err(CmpError::Message)?;
 
     let mut offset_width = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
 
@@ -355,13 +363,21 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut compare = Cmp::Equal;
     loop {
         // Fill up our buffers.
-        let from_buf = from
-            .fill_buf()
-            .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.from, &e))?;
+        let from_buf = from.fill_buf().map_err(|e| {
+            CmpError::Message(format_failure_to_read_input_file(
+                &params.executable,
+                &params.from,
+                &e,
+            ))
+        })?;
 
-        let to_buf = to
-            .fill_buf()
-            .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.to, &e))?;
+        let to_buf = to.fill_buf().map_err(|e| {
+            CmpError::Message(format_failure_to_read_input_file(
+                &params.executable,
+                &params.to,
+                &e,
+            ))
+        })?;
 
         // Check for EOF conditions.
         if from_buf.is_empty() && to_buf.is_empty() {
@@ -422,7 +438,7 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
                         offset_width,
                         &mut output,
                         params,
-                    )?;
+                    );
                     stdout
                         .write_all(output.as_slice())
                         .map_err(|e| stdout_error(&params.executable, &e))?;
@@ -491,11 +507,10 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         )
         .and_then(|()| out.flush());
         if let Err(e) = written {
-            let msg = stdout_error(&params.executable, &e);
-            if !msg.is_empty() {
+            if let CmpError::Message(msg) = stdout_error(&params.executable, &e) {
                 eprintln!("{msg}");
-                return ExitCode::from(2);
             }
+            return ExitCode::from(2);
         }
         return ExitCode::SUCCESS;
     }
@@ -510,8 +525,10 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         Ok(Cmp::Equal) => ExitCode::SUCCESS,
         Ok(Cmp::Different) => ExitCode::from(1),
         Err(e) => {
-            if !params.quiet && !e.is_empty() {
-                eprintln!("{e}");
+            if let CmpError::Message(e) = e {
+                if !params.quiet {
+                    eprintln!("{e}");
+                }
             }
             ExitCode::from(2)
         }
@@ -612,7 +629,7 @@ fn format_verbose_difference(
     offset_width: usize,
     output: &mut Vec<u8>,
     params: &Params,
-) -> Result<(), String> {
+) {
     assert!(!params.quiet);
 
     let mut at_byte_buf = itoa::Buffer::new();
@@ -668,8 +685,6 @@ fn format_verbose_difference(
 
         output.push(b'\n');
     }
-
-    Ok(())
 }
 
 #[inline]
@@ -755,15 +770,15 @@ fn write_difference<W: Write>(
     writeln!(out)
 }
 
-fn stdout_error(executable: &std::ffi::OsStr, err: &io::Error) -> String {
+fn stdout_error(executable: &OsString, err: &io::Error) -> CmpError {
     if err.kind() == io::ErrorKind::BrokenPipe {
-        String::new()
+        CmpError::BrokenPipe
     } else {
-        format_failure_to_read_input_file(
-            &OsString::from(executable),
+        CmpError::Message(format_failure_to_read_input_file(
+            executable,
             &OsString::from("standard output"),
             err,
-        )
+        ))
     }
 }
 

@@ -6,6 +6,7 @@
 use std::{
     env::ArgsOs,
     ffi::{OsStr, OsString},
+    io::{self, Write},
     iter::Peekable,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -43,26 +44,34 @@ fn name(binary_path: &Path) -> &OsStr {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn usage(name: &str) {
+fn usage(name: &str) -> io::Result<()> {
     let s = format!(
         "{name} {VERSION} (multi-call binary)\n\nUsage: {name} [function [arguments...]]\n\nCurrently defined functions:\n\n    cmp, diff\n"
     );
-    let mut out = std::io::stdout().lock();
-    let written = std::io::Write::write_all(&mut out, s.as_bytes())
-        .and_then(|()| std::io::Write::flush(&mut out));
-    if let Err(e) = written {
-        if e.kind() != std::io::ErrorKind::BrokenPipe {
-            let _ = std::io::Write::write_fmt(
-                &mut std::io::stderr().lock(),
-                format_args!("{name}: standard output: {e}\n"),
-            );
-        }
+    let mut out = io::stdout().lock();
+    out.write_all(s.as_bytes())?;
+    out.flush()
+}
+
+fn report_stdout_error(name: &str, err: &io::Error) {
+    if err.kind() != io::ErrorKind::BrokenPipe {
+        eprintln!(
+            "{}",
+            utils::format_failure_to_read_input_file(
+                &OsString::from(name),
+                &OsString::from("standard output"),
+                err,
+            )
+        );
     }
 }
 
 fn second_arg_error(name: &OsStr) -> ! {
     eprintln!("Expected utility name as second argument, got nothing.");
-    usage(&name.to_string_lossy());
+    if let Err(e) = usage(&name.to_string_lossy()) {
+        report_stdout_error(&name.to_string_lossy(), &e);
+        std::process::exit(2);
+    }
     std::process::exit(0);
 }
 
@@ -87,9 +96,8 @@ fn main() -> ExitCode {
         name if name.ends_with(b"diff") => diff::main(args),
         name if name.ends_with(b"cmp") => cmp::main(args),
         name => {
-            use std::io::{stderr, Write as _};
             let _ = writeln!(
-                stderr(),
+                io::stderr(),
                 "{}: utility not supported",
                 String::from_utf8_lossy(name)
             );
