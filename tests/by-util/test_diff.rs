@@ -84,6 +84,35 @@ fn same_file_prints_lines() {
         .no_stdout();
 }
 
+// Standard input given as both files is read once and compared with itself,
+// so side by side and ifdef output print its lines, as GNU diff does.
+#[test]
+fn stdin_twice_ifdef_prints_lines() {
+    new_ucmd!()
+        .args(&["-D", "X", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+}
+
+#[test]
+fn stdin_twice_side_by_side_prints_lines() {
+    new_ucmd!()
+        .args(&["-y", "--width=40", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+}
+
+#[test]
+fn stdin_twice_normal_prints_nothing() {
+    new_ucmd!()
+        .args(&["-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .no_stdout();
+}
+
 #[rstest]
 fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
