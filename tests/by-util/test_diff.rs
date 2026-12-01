@@ -109,6 +109,8 @@ fn stdin_twice_normal_prints_nothing() {
     new_ucmd!()
         .args(&["-", "-"])
         .pipe_in("foo\nbar\n")
+        // without lines to print, standard input is not read
+        .ignore_stdin_write_error()
         .succeeds()
         .no_stdout();
 }
