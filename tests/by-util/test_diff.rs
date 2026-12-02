@@ -141,9 +141,7 @@ fn initial_tab(#[case] args: &[&str], #[case] expected: &str) {
         .fails_with_code(1);
     // drop the file headers of the unified and context formats
     let stdout = result.stdout_str();
-    let body = if args.contains(&"-u") {
-        stdout.splitn(3, '\n').nth(2).unwrap()
-    } else if args.contains(&"-c") {
+    let body = if args.contains(&"-u") || args.contains(&"-c") {
         stdout.splitn(3, '\n').nth(2).unwrap()
     } else {
         stdout

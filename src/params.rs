@@ -759,6 +759,8 @@ mod tests {
         &["--ignore-tab-expansion", "foo", "bar"],
         Params { ignore_tab_expansion: true, ..foo_bar() },
     )]
+    #[case::initial_tab_short(&["-T", "foo", "bar"], Params { initial_tab: true, ..foo_bar() })]
+    #[case::initial_tab_long(&["--initial-tab", "foo", "bar"], Params { initial_tab: true, ..foo_bar() })]
     #[case::tabsize_separate(&["--tabsize", "42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::tabsize_equals(&["--tabsize=42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::width_short_separate(&["-W", "100", "foo", "bar"], Params { width: 100, ..foo_bar() })]
