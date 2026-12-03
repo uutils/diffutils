@@ -50,6 +50,7 @@ pub struct Params {
     pub expand_tabs: bool,
     pub ignore_tab_expansion: bool,
     pub suppress_blank_empty: bool,
+    pub initial_tab: bool,
     pub tabsize: usize,
     pub width: usize,
     pub missing_file: MissingFile,
@@ -103,6 +104,7 @@ impl Default for Params {
             expand_tabs: false,
             ignore_tab_expansion: false,
             suppress_blank_empty: false,
+            initial_tab: false,
             tabsize: 8,
             width: 130,
             missing_file: MissingFile::default(),
@@ -279,6 +281,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "-E" || param == "--ignore-tab-expansion" {
             params.ignore_tab_expansion = true;
+            continue;
+        }
+        if param == "-T" || param == "--initial-tab" {
+            params.initial_tab = true;
             continue;
         }
         if param == "--suppress-blank-empty" {
@@ -753,6 +759,8 @@ mod tests {
         &["--ignore-tab-expansion", "foo", "bar"],
         Params { ignore_tab_expansion: true, ..foo_bar() },
     )]
+    #[case::initial_tab_short(&["-T", "foo", "bar"], Params { initial_tab: true, ..foo_bar() })]
+    #[case::initial_tab_long(&["--initial-tab", "foo", "bar"], Params { initial_tab: true, ..foo_bar() })]
     #[case::tabsize_separate(&["--tabsize", "42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::tabsize_equals(&["--tabsize=42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::width_short_separate(&["-W", "100", "foo", "bar"], Params { width: 100, ..foo_bar() })]
