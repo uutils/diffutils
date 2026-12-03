@@ -47,6 +47,12 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // --ignore-matching-lines is only implemented for the normal format so
+    // far; fail instead of silently ignoring the option with other formats.
+    if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+        eprintln!("--ignore-matching-lines is not supported with this output format yet");
+        return ExitCode::from(2);
+    }
     // diff - FILE with a directory on stdin => diff DIRECTORY/FILE FILE
     if params.from == "-" && params.to != "-" {
         if let Some(from) = stdin_directory_entry(&params.to) {

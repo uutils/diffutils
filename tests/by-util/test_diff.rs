@@ -1167,6 +1167,18 @@ fn ignore_matching_lines_all_filtered_brief() {
         .stdout_is("Files a and b differ\n");
 }
 
+#[test]
+fn ignore_matching_lines_unsupported_format() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1\n");
+    at.write("b", "2\n");
+    ts.ucmd()
+        .args(&["-u", "-I", "1", "a", "b"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("--ignore-matching-lines");
+}
+
 // A function line is cut at 40 bytes, even inside a multi-byte character.
 #[test]
 fn function_line_is_cut_at_40_bytes() {
