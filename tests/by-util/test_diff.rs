@@ -414,6 +414,24 @@ fn stdin_is_directory() {
         .stdout_is("1c1\n< alpha\n---\n> beta\n");
 }
 
+// Standard input that is not a directory can't be compared with a directory.
+#[rstest]
+#[case::stdin_first(&["-", "dir"])]
+#[case::stdin_second(&["dir", "-"])]
+#[case::brief(&["-q", "dir", "-"])]
+#[case::new_file(&["-N", "-", "dir"])]
+fn stdin_compared_with_directory(#[case] args: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("dir");
+    at.write("dir/notes", "alpha\n");
+    ts.ucmd()
+        .args(args)
+        .pipe_in("alpha\n")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("diff: cannot compare '-' to a directory\n");
+}
+
 const PLAIN: &str = "2c2\n< rain\n---\n> snow\n";
 const COLORED: &str = "\x1b[36m2c2\x1b[0m\n\x1b[31m< rain\x1b[0m\n---\n\x1b[32m> snow\x1b[0m\n";
 
