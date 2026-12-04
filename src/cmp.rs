@@ -68,6 +68,33 @@ fn is_stdout_dev_null() -> bool {
     false
 }
 
+/// The multiplier for a size suffix of --ignore-initial or --bytes.
+///
+/// A unit letter (`k` or `K`, `M`, `G`, `T`, `P`, `E`, `Z`, `Y`) alone or
+/// followed by `iB` is a power of 1024; followed by `B` it is a power of 1000.
+fn size_suffix_multiplier(suffix: &str) -> Option<SkipU64> {
+    let mut chars = suffix.chars();
+    let exponent = match chars.next()? {
+        'k' | 'K' => 1,
+        'M' => 2,
+        'G' => 3,
+        'T' => 4,
+        'P' => 5,
+        'E' => 6,
+        'Z' => 7,
+        'Y' => 8,
+        _ => return None,
+    };
+    let base: SkipU64 = match chars.as_str() {
+        "" | "iB" => 1_024,
+        "B" => 1_000,
+        _ => return None,
+    };
+    // TODO saturating does not mimic GNU cmp behavior for values that do not
+    // fit, it should be an error.
+    Some(base.checked_pow(exponent).unwrap_or(SkipU64::MAX))
+}
+
 pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Result<Params, String> {
     let executable = opts.next().ok_or("Usage: <exe> <from> <to>".to_string())?;
     let executable_str = executable.to_string_lossy().to_string();
@@ -77,51 +104,25 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
         let suffix_start = param
             .find(|b: char| !b.is_ascii_digit())
             .unwrap_or(param.len());
-        let mut num = match param[..suffix_start].parse::<SkipU64>() {
-            Ok(num) => num,
-            Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => SkipU64::MAX,
-            Err(_) => {
-                return Err(format!(
-                    "{executable_str}: invalid --{option} value '{desc}'"
-                ))
+        let (digits, suffix) = param.split_at(suffix_start);
+        let invalid = || format!("{executable_str}: invalid --{option} value '{desc}'");
+
+        // A suffix on its own, such as "KiB", stands for one unit.
+        let num = if digits.is_empty() && !suffix.is_empty() {
+            1
+        } else {
+            match digits.parse::<SkipU64>() {
+                Ok(num) => num,
+                Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => SkipU64::MAX,
+                Err(_) => return Err(invalid()),
             }
         };
 
-        if suffix_start != param.len() {
-            // Note that GNU cmp advertises supporting up to Y, but fails if you try
-            // to actually use anything beyond E.
-            let multiplier: SkipU64 = match &param[suffix_start..] {
-                "kB" => 1_000,
-                "K" => 1_024,
-                "MB" => 1_000_000,
-                "M" => 1_048_576,
-                "GB" => 1_000_000_000,
-                "G" => 1_073_741_824,
-                "TB" => 1_000_000_000_000,
-                "T" => 1_099_511_627_776,
-                "PB" => 1_000_000_000_000_000,
-                "P" => 1_125_899_906_842_624,
-                "EB" => 1_000_000_000_000_000_000,
-                "E" => 1_152_921_504_606_846_976,
-                // TODO setting usize:MAX does not mimic GNU cmp behavior, it should be an error.
-                "ZB" => SkipU64::MAX, // 1_000_000_000_000_000_000_000,
-                "Z" => SkipU64::MAX,  // 1_180_591_620_717_411_303_424,
-                "YB" => SkipU64::MAX, // 1_000_000_000_000_000_000_000_000,
-                "Y" => SkipU64::MAX,  // 1_208_925_819_614_629_174_706_176,
-                _ => {
-                    return Err(format!(
-                        "{executable_str}: invalid --{option} value '{desc}'"
-                    ));
-                }
-            };
-
-            num = match num.overflowing_mul(multiplier) {
-                (n, false) => n,
-                _ => SkipU64::MAX,
-            }
+        if suffix.is_empty() {
+            return Ok(num);
         }
-
-        Ok(num)
+        let multiplier = size_suffix_multiplier(suffix).ok_or_else(invalid)?;
+        Ok(num.checked_mul(multiplier).unwrap_or(SkipU64::MAX))
     };
 
     let mut params = Params {
@@ -881,6 +882,17 @@ mod tests {
     #[case::zebi("Z", 1_024, 7)]
     #[case::yotta("YB", 1_000, 8)]
     #[case::yobi("Y", 1_024, 8)]
+    #[case::kilo_upper("KB", 1_000, 1)]
+    #[case::kibi_lower("k", 1_024, 1)]
+    #[case::kibi_ib("KiB", 1_024, 1)]
+    #[case::kibi_lower_ib("kiB", 1_024, 1)]
+    #[case::mebi_ib("MiB", 1_024, 2)]
+    #[case::gibi_ib("GiB", 1_024, 3)]
+    #[case::tebi_ib("TiB", 1_024, 4)]
+    #[case::pebi_ib("PiB", 1_024, 5)]
+    #[case::exbi_ib("EiB", 1_024, 6)]
+    #[case::zebi_ib("ZiB", 1_024, 7)]
+    #[case::yobi_ib("YiB", 1_024, 8)]
     fn skip_suffixes(#[case] suffix: &str, #[case] base: SkipU64, #[case] exponent: u32) {
         let skip = format!("1{suffix}:2");
         assert_eq!(
@@ -890,6 +902,24 @@ mod tests {
                 ..foo_bar()
             }),
             parse(&["-i", &skip, "foo", "bar"])
+        );
+    }
+
+    // A suffix without a number stands for one unit.
+    #[rstest]
+    #[case::kibi("KiB", 1_024)]
+    #[case::kilo("kB", 1_000)]
+    #[case::kibi_lower("k", 1_024)]
+    #[case::mebi("M", 1_048_576)]
+    fn bare_suffixes(#[case] value: &str, #[case] expected: SkipU64) {
+        assert_eq!(
+            Ok(Params {
+                skip_a: Some(expected),
+                skip_b: Some(expected),
+                max_bytes: Some(expected),
+                ..foo_bar()
+            }),
+            parse(&["-i", value, &format!("--bytes={value}"), "foo", "bar"])
         );
     }
 
@@ -903,6 +933,23 @@ mod tests {
         &["--ignore-initial=1mb", "foo", "bar"],
         "cmp: invalid --ignore-initial value '1mb'",
     )]
+    #[case::invalid_skip_lower_mega(
+        &["--ignore-initial=1m", "foo", "bar"],
+        "cmp: invalid --ignore-initial value '1m'",
+    )]
+    #[case::invalid_skip_lower_ib(
+        &["--ignore-initial=1Kib", "foo", "bar"],
+        "cmp: invalid --ignore-initial value '1Kib'",
+    )]
+    #[case::invalid_skip_no_b(
+        &["--ignore-initial=1Ki", "foo", "bar"],
+        "cmp: invalid --ignore-initial value '1Ki'",
+    )]
+    #[case::invalid_skip_bare_ib(
+        &["--ignore-initial=iB", "foo", "bar"],
+        "cmp: invalid --ignore-initial value 'iB'",
+    )]
+    #[case::invalid_bytes_empty(&["--bytes=", "foo", "bar"], "cmp: invalid --bytes value ''")]
     #[case::invalid_skip_triple(
         &["--ignore-initial=1:2:3", "foo", "bar"],
         "cmp: invalid --ignore-initial value '1:2:3'",

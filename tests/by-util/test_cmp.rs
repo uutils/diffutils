@@ -234,6 +234,31 @@ fn cmp_skip_args_parsing(#[case] args: &[&str], #[case] code: i32) {
         .stdout_only(expected);
 }
 
+// The files differ only at byte 1011: skipping 1024 bytes (k, K, KiB, or a
+// bare suffix) hides the difference, skipping 1000 (kB, KB) does not.
+#[rstest]
+#[case::kibi_lower(&["-i", "1k", "a", "b"], "")]
+#[case::kibi_ib(&["-i", "1KiB", "a", "b"], "")]
+#[case::bare_kibi(&["-i", "KiB", "a", "b"], "")]
+#[case::kilo_upper(&["-i", "1KB", "a", "b"], "a b differ: char 11, line 1\n")]
+#[case::positional_kibi(&["a", "b", "KiB", "KiB"], "")]
+#[case::bytes_kilo(&["--bytes=kB", "a", "b"], "")]
+#[case::bytes_kibi(&["-n", "1KiB", "a", "b"], "a b differ: char 1011, line 1\n")]
+fn cmp_size_suffixes(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    let a = vec![b'0'; 1100];
+    let mut b = a.clone();
+    b[1010] = b'1';
+    at.write_bytes("a", &a);
+    at.write_bytes("b", &b);
+
+    ts.ucmd()
+        .args(args)
+        .run()
+        .code_is(i32::from(!expected.is_empty()))
+        .stdout_only(expected);
+}
+
 // Like GNU cmp, the larger of -i and the positional skip wins.
 #[rstest]
 #[case::larger_positional(&["-i", "1", "a", "b", "5", "5"], 0)]
