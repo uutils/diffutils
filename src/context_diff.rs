@@ -126,7 +126,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
 
     let mut block: Option<ChangeBlock> = None;
 
-    for result in diff::slice(&expected_lines, &actual_lines) {
+    for result in crate::lcs::diff_slices(&expected_lines, &actual_lines, |line| line.key()) {
         match result {
             diff::Result::Left(str) => {
                 if lines_since_mismatch > max_gap {
