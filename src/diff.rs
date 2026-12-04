@@ -173,6 +173,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     };
 
     let mut ifdef_differs = false;
+    let mut side_by_side_different = false;
+
     // run diff
     let result: Vec<u8> = match params.format {
         Format::Normal => normal_diff::diff(&from_content, &to_content, params),
@@ -184,29 +186,44 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             ifdef_differs = differs;
             res
         }
-        // Side by side output is streamed, unless a header may have to come
-        // first.
-        Format::SideBySide => match header {
-            None => side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params),
-            Some(header) => {
-                let mut output = Vec::new();
-                let result = side_diff::diff(&from_content, &to_content, &mut output, params);
-                let differs = !result.is_empty();
-                if differs {
-                    output.splice(0..0, header.iter().copied());
+        Format::SideBySide => {
+            let different = if params.brief {
+                side_diff::diff(&from_content, &to_content, &mut std::io::sink(), params)
+            } else {
+                match header {
+                    None => {
+                        side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params)
+                    }
+                    Some(header) => {
+                        let mut output = Vec::new();
+
+                        let different =
+                            side_diff::diff(&from_content, &to_content, &mut output, params);
+
+                        if different {
+                            output.splice(0..0, header.iter().copied());
+                        }
+
+                        if stdout().write_all(&output).is_err() {
+                            return Outcome::Trouble;
+                        }
+
+                        different
+                    }
                 }
-                if stdout().write_all(&output).is_err() {
-                    return Outcome::Trouble;
-                }
-                result
-            }
-        },
+            };
+
+            side_by_side_different = different;
+            Vec::new()
+        }
     };
-    let differs = if params.format == Format::Ifdef {
-        ifdef_differs
-    } else {
-        !result.is_empty()
+
+    let differs = match params.format {
+        Format::Ifdef => ifdef_differs,
+        Format::SideBySide => side_by_side_different,
+        _ => !result.is_empty(),
     };
+
     if params.brief {
         if differs {
             print_files_differ("Files", params);
@@ -225,7 +242,6 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             .and_then(|()| stdout.write_all(colored.as_deref().unwrap_or(&result)))
             .and_then(|()| stdout.flush());
         if let Err(error) = written {
-            // A reader that went away, as with `| head`, is not worth a message.
             if error.kind() != io::ErrorKind::BrokenPipe {
                 report_failure_to_read_input_file(
                     &params.executable,
@@ -235,10 +251,9 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             }
             return Outcome::Trouble;
         }
-    }
-    // An ed script cannot say that a file's last line lacks its newline, so,
-    // like GNU diff, write the script anyway, then warn about each such file
-    // and report trouble.
+    } // An ed script cannot say that a file's last line lacks its newline, so,
+      // like GNU diff, write the script anyway, then warn about each such file
+      // and report trouble.
     if params.format == Format::Ed {
         let mut missing_newline = false;
         for (name, content) in [(&params.from, &from_content), (&params.to, &to_content)] {
