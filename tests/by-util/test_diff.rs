@@ -1475,6 +1475,28 @@ fn ifdef_diff_conflict_error() {
         .stderr_contains("Conflicting output style options");
 }
 
+// GNU diff refuses to write #ifdef output for two directories: there is no
+// single merged file to write.
+#[rstest]
+#[case::separate(&["-D", "FOO"])]
+#[case::joined(&["-DFOO"])]
+#[case::long(&["--ifdef=FOO"])]
+#[case::recursive(&["-r", "-DFOO"])]
+#[case::brief(&["-q", "-DFOO"])]
+fn ifdef_diff_directories_error(#[case] flags: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("left");
+    at.mkdir("right");
+    at.write("left/file", "a\n");
+    at.write("right/file", "b\n");
+    ts.ucmd()
+        .args(flags)
+        .args(&["left", "right"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("-D option not supported with directories");
+}
+
 #[test]
 fn ifdef_diff_missing_newline() {
     let (at, ts) = at_and_ts!();
