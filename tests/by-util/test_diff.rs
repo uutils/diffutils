@@ -955,6 +955,33 @@ fn compare_file_to_directory() {
     );
 }
 
+// A directory compared with something that is not a regular file, like a
+// character device, is still compared through its entry of the same name.
+#[cfg(unix)]
+#[test]
+fn compare_device_to_directory() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("d");
+    at.write("d/null", "da\n");
+
+    ts.ucmd()
+        .args(&["d", "/dev/null"])
+        .fails_with_code(1)
+        .stdout_is("1d0\n< da\n");
+
+    ts.ucmd()
+        .args(&["/dev/null", "d"])
+        .fails_with_code(1)
+        .stdout_is("0a1\n> da\n");
+
+    // With -N, a missing entry compares as empty.
+    at.mkdir("empty");
+    ts.ucmd()
+        .args(&["-N", "empty", "/dev/null"])
+        .succeeds()
+        .no_output();
+}
+
 // Regression for #269: the `-y` gutter marker must sit at the middle of the gutter.
 #[rstest]
 // --expand-tabs: padding is spaces.
