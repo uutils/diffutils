@@ -36,6 +36,85 @@ fn no_differences_report_identical_files(
         .stdout_is(format!("Files file1 and {second} are identical\n"));
 }
 
+// Side by side output still shows the lines of two identical files.
+#[test]
+fn no_differences_side_by_side() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    at.write("file2", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+}
+
+// Ifdef output of two identical files is the file itself.
+#[test]
+fn no_differences_ifdef() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    at.write("file2", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "-s", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\nFiles file1 and file2 are identical\n");
+}
+
+// Comparing a file with itself still prints its lines in side by side and
+// ifdef output.
+#[test]
+fn same_file_prints_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+    ts.ucmd()
+        .args(&["-u", "file1", "file1"])
+        .succeeds()
+        .no_stdout();
+}
+
+// Standard input given as both files is read once and compared with itself,
+// so side by side and ifdef output print its lines, as GNU diff does.
+#[test]
+fn stdin_twice_ifdef_prints_lines() {
+    new_ucmd!()
+        .args(&["-D", "X", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+}
+
+#[test]
+fn stdin_twice_side_by_side_prints_lines() {
+    new_ucmd!()
+        .args(&["-y", "--width=40", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+}
+
+#[test]
+fn stdin_twice_normal_prints_nothing() {
+    new_ucmd!()
+        .args(&["-", "-"])
+        .pipe_in("foo\nbar\n")
+        // without lines to print, standard input is not read
+        .ignore_stdin_write_error()
+        .succeeds()
+        .no_stdout();
+}
+
 #[rstest]
 fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
@@ -1027,6 +1106,43 @@ fn ed_format(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
 }
 
 #[test]
+fn largest_context_length_wins_issue_340() {
+    // The case from issue #340, GNU diff merges both changes into one hunk.
+    let (at, ts) = at_and_ts!();
+    at.write("old", "a\nb\nc\nd\ne\nf\ng\nh\n");
+    at.write("new", "a\nB\nc\nd\ne\nf\nG\nh\n");
+    ts.ucmd()
+        .args(&["-U1", "-u", "old", "new"])
+        .fails_with_code(1)
+        .stdout_contains("\n@@ -1,8 +1,8 @@\n");
+}
+
+// With one changed line in the middle, the hunk header shows how many lines
+// of context were used.
+#[rstest]
+#[case::unified_then_bare(&["-U1", "-u"], "\n@@ -7,7 +7,7 @@\n")]
+#[case::bare_then_unified(&["-u", "-U1"], "\n@@ -7,7 +7,7 @@\n")]
+#[case::larger_unified(&["-U5", "-u"], "\n@@ -5,11 +5,11 @@\n")]
+#[case::two_unified(&["-U2", "-U1"], "\n@@ -8,5 +8,5 @@\n")]
+#[case::long_unified(&["--unified=1", "--unified"], "\n@@ -7,7 +7,7 @@\n")]
+#[case::number_u(&["-5u"], "\n@@ -5,11 +5,11 @@\n")]
+#[case::context_then_bare(&["-C1", "-c"], "\n*** 7,13 ****\n")]
+#[case::long_context_then_bare(&["--context=1", "--context"], "\n*** 7,13 ****\n")]
+#[case::bare_then_long_context(&["--context", "--context=1"], "\n*** 7,13 ****\n")]
+#[case::number_c(&["-5c"], "\n*** 5,15 ****\n")]
+fn largest_context_length_wins(#[case] options: &[&str], #[case] header: &str) {
+    let (at, ts) = at_and_ts!();
+    let lines: String = (1..=20).map(|i| format!("{i}\n")).collect();
+    at.write("old", &lines);
+    at.write("new", &lines.replace("\n10\n", "\nX\n"));
+    ts.ucmd()
+        .args(options)
+        .args(&["old", "new"])
+        .fails_with_code(1)
+        .stdout_contains(header);
+}
+
+#[test]
 fn function_lines() {
     let (at, ts) = at_and_ts!();
     at.write(
@@ -1244,6 +1360,51 @@ fn label_errors(#[case] args: &[&str], #[case] error: &str) {
 }
 
 #[test]
+fn width_option_forms() {
+    let (at, ts) = at_and_ts!();
+    at.write("w1", "x\n");
+    at.write("w2", "y\n");
+    for args in [
+        &["-W", "20"][..],
+        &["-W20"],
+        &["--width", "20"],
+        &["--width=20"],
+    ] {
+        ts.ucmd()
+            .arg("-y")
+            .args(args)
+            .args(&["w1", "w2"])
+            .fails_with_code(1)
+            .stderr_is("")
+            // Note: GNU diff side-by-side format prints changed lines side-by-side
+            // (e.g. "x     |\ty\n", see #396), while uutils side_diff currently emits
+            // diffs with '<' and '>'. We pin current behavior here.
+            .stdout_is("x     <\n      >\ty\n");
+    }
+    ts.ucmd()
+        .args(&["--tabsize", "4", "w1", "w2"])
+        .fails_with_code(1);
+}
+
+#[rstest]
+#[case::width_missing(&["file1", "file2", "-W"], "option '-W' requires an argument")]
+#[case::width_long_missing(&["file1", "file2", "--width"], "option '--width' requires an argument")]
+#[case::tabsize_missing(&["file1", "file2", "--tabsize"], "option '--tabsize' requires an argument")]
+#[case::width_invalid_zero(&["-y", "-W", "0", "file1", "file2"], "invalid width «0»")]
+#[case::width_invalid_text(&["-y", "--width", "abc", "file1", "file2"], "invalid width «abc»")]
+#[case::tabsize_invalid_zero(&["--tabsize", "0", "file1", "file2"], "invalid tabsize «0»")]
+#[case::tabsize_invalid_text(&["--tabsize", "foo", "file1", "file2"], "invalid tabsize «foo»")]
+fn width_and_tabsize_errors(#[case] args: &[&str], #[case] error: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\n");
+    at.write("file2", "bar\n");
+    ts.ucmd()
+        .args(args)
+        .fails_with_code(2)
+        .stderr_contains(error);
+}
+
+#[test]
 fn ignore_tab_expansion() {
     let (at, ts) = at_and_ts!();
     at.write("a", "a\tb\n");
@@ -1333,4 +1494,130 @@ fn ignore_tab_expansion_with_differing_files() {
         .args(&["-E", "-u", "d1", "d2"])
         .fails_with_code(1)
         .stdout_contains(" header\t1\n-old line\n+new line\n footer\t2\n");
+}
+
+#[rstest]
+#[case::separate(&["-D", "FOO"])]
+#[case::joined(&["-DFOO"])]
+#[case::long(&["--ifdef=FOO"])]
+fn ifdef_diff_basic(#[case] flag: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nx\nc\n");
+    ts.ucmd()
+        .args(flag)
+        .args(&["file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nx\n#endif /* FOO */\nc\n");
+}
+
+#[test]
+fn ifdef_diff_identical() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nb\nc\n");
+    ts.ucmd()
+        .args(&["-D", "FOO", "file1", "file2"])
+        .succeeds()
+        .stdout_is("a\nb\nc\n");
+}
+
+#[test]
+fn ifdef_diff_identical_report() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nb\nc\n");
+    ts.ucmd()
+        .args(&["-DFOO", "-s", "file1", "file2"])
+        .succeeds()
+        .stdout_is("a\nb\nc\nFiles file1 and file2 are identical\n");
+}
+
+#[test]
+fn ifdef_diff_brief() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\n");
+    at.write("file2", "a\nx\n");
+    ts.ucmd()
+        .args(&["--ifdef=FOO", "-q", "file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("Files file1 and file2 differ\n");
+}
+
+#[test]
+fn ifdef_diff_conflict_error() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\n");
+    at.write("file2", "b\n");
+    ts.ucmd()
+        .args(&["-D", "FOO", "-u", "file1", "file2"])
+        .fails_with_code(2)
+        .stderr_contains("Conflicting output style options");
+}
+
+#[test]
+fn ifdef_diff_missing_newline() {
+    let (at, ts) = at_and_ts!();
+    // Identical files without trailing newline: GNU diff outputs with newline.
+    at.write("f_nonl1", "a\nb");
+    at.write("f_nonl2", "a\nb");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nonl2"])
+        .succeeds()
+        .stdout_is("a\nb\n");
+
+    // One side missing trailing newline, one side with newline.
+    at.write("f_nl", "a\nb\n");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nl"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nb\n#endif /* FOO */\n");
+
+    // Both sides missing trailing newline, diff at EOF.
+    at.write("f_nonl3", "a\nc");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nonl3"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nc\n#endif /* FOO */\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn ifdef_diff_non_utf8_macro() {
+    use std::os::unix::ffi::OsStringExt;
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\n");
+    at.write("file2", "a\nx\n");
+    let macro_arg = std::ffi::OsString::from_vec(b"-DFOO\xffBAR".to_vec());
+    let res = ts
+        .ucmd()
+        .arg(macro_arg)
+        .args(&["file1", "file2"])
+        .fails_with_code(1);
+    assert_eq!(
+        res.stdout(),
+        b"a\n#ifndef FOO\xffBAR\nb\n#else /* FOO\xffBAR */\nx\n#endif /* FOO\xffBAR */\n"
+    );
+}
+
+#[test]
+fn unified_missing_newline_deletions_first() {
+    let (at, ts) = at_and_ts!();
+    at.write("n1", "1\n");
+    at.write("n2", "0\n1");
+    ts.ucmd()
+        .args(&["-u", "n1", "n2"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| {
+            s.ends_with("@@ -1 +1,2 @@\n-1\n+0\n+1\n\\ No newline at end of file\n")
+        });
+
+    at.write("n3", "1");
+    at.write("n4", "0\n1\n");
+    ts.ucmd()
+        .args(&["-u", "n3", "n4"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| {
+            s.ends_with("@@ -1 +1,2 @@\n-1\n\\ No newline at end of file\n+0\n+1\n")
+        });
 }
