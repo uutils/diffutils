@@ -131,6 +131,11 @@ impl<'a> ComparisonLine<'a> {
         };
         Self { raw, key }
     }
+
+    /// The bytes that decide whether two lines are equal.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
 }
 
 /// Splits `content` into lines wrapped for comparison according to `params`.
