@@ -80,9 +80,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             );
         }
     };
+    // Side by side and ifdef output print the lines of identical files, so
+    // they still need the contents.
+    let prints_identical_lines = matches!(params.format, Format::SideBySide | Format::Ifdef);
+    // standard input given twice is compared with itself
+    let stdin_twice = params.from == "-" && params.to == "-";
     // if from and to are the same file, no need to perform any comparison
-    if params.from == "-" && params.to == "-"
-        || same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
+    if !prints_identical_lines
+        && (stdin_twice || same_file::is_same_file(&params.from, &params.to).unwrap_or(false))
     {
         maybe_report_identical_files();
         return Outcome::Identical;
@@ -101,7 +106,15 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     let mut from_missing = false;
     let mut to_missing = false;
     let from_result = read_file_contents(&params.from);
-    let to_result = read_file_contents(&params.to);
+    let to_result = if stdin_twice {
+        // standard input can only be read once
+        match &from_result {
+            Ok(content) => Ok(content.clone()),
+            Err(e) => Err(io::Error::from(e.kind())),
+        }
+    } else {
+        read_file_contents(&params.to)
+    };
     // Like GNU diff, -N and --unidirectional-new-file only treat a missing
     // operand as empty when the other one exists, so two missing files are
     // still reported as errors.
@@ -144,9 +157,9 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         return Outcome::Trouble;
     }
 
-    // identical contents need no diff, unless side by side output shows their
-    // lines or an ed script warns about a missing newline
-    if from_content == to_content && !matches!(params.format, Format::SideBySide | Format::Ed) {
+    // identical contents need no diff, unless side by side or ifdef output
+    // shows their lines or an ed script warns about a missing newline
+    if from_content == to_content && !prints_identical_lines && params.format != Format::Ed {
         maybe_report_identical_files();
         return Outcome::Identical;
     }
