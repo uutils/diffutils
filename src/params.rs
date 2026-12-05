@@ -75,6 +75,8 @@ pub struct Params {
     pub from_label: Option<OsString>,
     pub to_label: Option<OsString>,
     pub ifdef_name: Option<OsString>,
+    /// Set by `-v` and `--version`: print the version and exit.
+    pub version: bool,
 }
 
 impl Params {
@@ -122,6 +124,7 @@ impl Default for Params {
             from_label: None,
             to_label: None,
             ifdef_name: None,
+            version: false,
         }
     }
 }
@@ -198,6 +201,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         if param == "-s" || param == "--report-identical-files" {
             params.report_identical_files = true;
             continue;
+        }
+        if param == "-v" || param == "--version" {
+            params.version = true;
+            return Ok((params, args));
         }
         if param == "-q" || param == "--brief" {
             params.brief = true;
@@ -755,6 +762,9 @@ mod tests {
         &["--report-identical-files", "foo", "bar"],
         Params { report_identical_files: true, ..foo_bar() },
     )]
+    #[case::version_short(&["-v"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_long(&["--version"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_before_invalid(&["--version", "--invalid"], Params { version: true, executable: os("diff"), ..Default::default() })]
     #[case::brief_short(&["-q", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::brief_long(&["--brief", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::text_short(&["-a", "old.bin", "new.bin"], Params { text: true, ..operands("old.bin", "new.bin") })]
