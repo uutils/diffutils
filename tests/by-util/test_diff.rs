@@ -1134,6 +1134,20 @@ fn ignore_matching_lines_all_filtered() {
         .no_stdout();
 }
 
+// -E already makes the tab-expanded line equal, so there is no hunk for
+// -I to drop: the exit status must stay 0 instead of guessing from -I
+// being set.
+#[test]
+fn ignore_matching_lines_no_hunks_because_of_ignore_tab_expansion() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "x\ty\n");
+    at.write("b", "x       y\n");
+    ts.ucmd()
+        .args(&["-E", "-I", "x", "a", "b"])
+        .succeeds()
+        .no_stdout();
+}
+
 #[test]
 fn ignore_matching_lines_pure_add() {
     let (at, ts) = at_and_ts!();

@@ -179,9 +179,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     };
 
     let mut ifdef_differs = false;
+    let mut dropped_hunk = false;
     // run diff
     let result: Vec<u8> = match params.format {
-        Format::Normal => normal_diff::diff(&from_content, &to_content, params),
+        Format::Normal => {
+            let (res, dropped) = normal_diff::diff(&from_content, &to_content, params);
+            dropped_hunk = dropped;
+            res
+        }
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
         Format::Context => context_diff::diff(&from_content, &to_content, params),
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
@@ -262,8 +267,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         }
     }
     if !differs {
-        if params.format == Format::Normal && !params.ignore_matching_lines.is_empty() {
-            // All hunks were filtered out by --ignore-matching-lines, but the
+        if dropped_hunk {
+            // Every hunk was dropped by --ignore-matching-lines, but the
             // files still differ, so report differences (exit status 1).
             Outcome::Different
         } else {
