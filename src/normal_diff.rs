@@ -5,6 +5,7 @@
 
 use std::io::Write;
 
+use crate::bre::Bre;
 use crate::params::Params;
 use crate::utils::{comparison_lines, do_write_line, line_prefix};
 
@@ -28,6 +29,17 @@ impl Mismatch {
             expected_missing_nl: false,
             actual_missing_nl: false,
         }
+    }
+
+    /// Whether every inserted and deleted line matches at least one `-I` pattern.
+    fn is_ignored(&self, patterns: &[Bre]) -> bool {
+        if patterns.is_empty() {
+            return false;
+        }
+        self.expected
+            .iter()
+            .chain(self.actual.iter())
+            .all(|line| patterns.iter().any(|pattern| pattern.is_match(line)))
     }
 }
 
@@ -117,17 +129,26 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     results
 }
 
+/// Returns the normal-format output and whether any hunk was dropped by
+/// `-I/--ignore-matching-lines`. Brief output is never filtered, so the
+/// flag is always false when `params.brief` is set.
 #[must_use]
-pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<u8> {
+pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) {
     // See https://www.gnu.org/software/diffutils/manual/html_node/Detailed-Normal.html
     // for details on the syntax of the normal format.
     let mut output = Vec::new();
     let diff_results = make_diff(expected, actual, params);
     if params.brief && !diff_results.is_empty() {
         write!(&mut output, "\0").unwrap();
-        return output;
+        return (output, false);
     }
+
+    let mut dropped_hunk = false;
     for result in diff_results {
+        if result.is_ignored(&params.ignore_matching_lines) {
+            dropped_hunk = true;
+            continue;
+        }
         let line_number_expected = result.line_number_expected;
         let line_number_actual = result.line_number_actual;
         let expected_count = result.expected.len();
@@ -234,7 +255,7 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<u8> {
             writeln!(&mut output, r"\ No newline at end of file").unwrap();
         }
     }
-    output
+    (output, dropped_hunk)
 }
 
 #[cfg(test)]
@@ -251,7 +272,9 @@ mod tests {
     #[case::single_line_added(b"a\n", b"a\nb\n", b"1a2\n> b\n")]
     #[case::single_line_deleted(b"a\nb\n", b"a\n", b"2d1\n< b\n")]
     fn test_basic(#[case] from: &[u8], #[case] to: &[u8], #[case] expected: &[u8]) {
-        assert_eq!(diff(from, to, &Params::default()), expected);
+        let (diff, dropped_hunk) = diff(from, to, &Params::default());
+        assert_eq!(diff, expected);
+        assert!(!dropped_hunk);
     }
 
     #[test]
@@ -301,7 +324,7 @@ mod tests {
                                 }
                                 // This test diff is intentionally reversed.
                                 // We want it to turn the alef into bet.
-                                let diff = diff(&alef, &bet, &Params::default());
+                                let (diff, _) = diff(&alef, &bet, &Params::default());
                                 File::create(format!("{target}/ab.diff"))
                                     .unwrap()
                                     .write_all(&diff)
@@ -393,7 +416,7 @@ mod tests {
                                     }
                                     // This test diff is intentionally reversed.
                                     // We want it to turn the alef into bet.
-                                    let diff = diff(&alef, &bet, &Params::default());
+                                    let (diff, _) = diff(&alef, &bet, &Params::default());
                                     File::create(format!("{target}/abn.diff"))
                                         .unwrap()
                                         .write_all(&diff)
@@ -467,7 +490,7 @@ mod tests {
                                 }
                                 // This test diff is intentionally reversed.
                                 // We want it to turn the alef into bet.
-                                let diff = diff(&alef, &bet, &Params::default());
+                                let (diff, _) = diff(&alef, &bet, &Params::default());
                                 File::create(format!("{target}/ab_.diff"))
                                     .unwrap()
                                     .write_all(&diff)
@@ -545,7 +568,7 @@ mod tests {
                                 }
                                 // This test diff is intentionally reversed.
                                 // We want it to turn the alef into bet.
-                                let diff = diff(&alef, &bet, &Params::default());
+                                let (diff, _) = diff(&alef, &bet, &Params::default());
                                 File::create(format!("{target}/abr.diff"))
                                     .unwrap()
                                     .write_all(&diff)
@@ -588,7 +611,62 @@ mod tests {
         };
         assert_eq!(
             diff(b"a\nb\nc", to.as_bytes(), &params),
-            expected.as_bytes()
+            (expected.as_bytes().to_vec(), false)
+        );
+    }
+
+    #[test]
+    fn test_ignore_matching_lines() {
+        use crate::bre::Bre;
+        use crate::params::Params;
+
+        let params = |patterns: &[&str]| Params {
+            ignore_matching_lines: patterns
+                .iter()
+                .map(|pattern| Bre::new(pattern).unwrap())
+                .collect(),
+            ..Default::default()
+        };
+
+        let from = b"1a\n2\n3a\n";
+        let to = b"1b\n2\n3b\n";
+
+        // No -I: both hunks, none dropped.
+        assert_eq!(
+            diff(from, to, &Params::default()),
+            (
+                b"1c1\n< 1a\n---\n> 1b\n3c3\n< 3a\n---\n> 3b\n".to_vec(),
+                false
+            )
+        );
+
+        // -I 3: only the first hunk; the other one is dropped.
+        assert_eq!(
+            diff(from, to, &params(&["3"])),
+            (b"1c1\n< 1a\n---\n> 1b\n".to_vec(), true)
+        );
+
+        // -I 1: only the second hunk; the other one is dropped.
+        assert_eq!(
+            diff(from, to, &params(&["1"])),
+            (b"3c3\n< 3a\n---\n> 3b\n".to_vec(), true)
+        );
+
+        // Multiple patterns are ORed: everything is dropped, so nothing is
+        // printed even though the files still differ.
+        assert_eq!(
+            diff(from, to, &params(&["1", "3"])),
+            (Vec::<u8>::new(), true)
+        );
+
+        // A pattern matching only one changed line of each hunk keeps both
+        // hunks and drops none.
+        assert_eq!(
+            diff(from, to, &params(&["a"])),
+            (
+                b"1c1\n< 1a\n---\n> 1b\n3c3\n< 3a\n---\n> 3b\n".to_vec(),
+                false
+            )
         );
     }
 }
