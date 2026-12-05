@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use crate::params::Params;
-use crate::utils::do_write_line;
+use crate::utils::{comparison_lines, do_write_line};
 
 fn write_lines(output: &mut Vec<u8>, lines: &[&[u8]], expand_tabs: bool, tabsize: usize) {
     for &line in lines {
@@ -68,16 +68,16 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
         .unwrap_or(b"");
     let mut output = Vec::new();
 
-    let mut expected_lines: Vec<&[u8]> = expected.split(|&c| c == b'\n').collect();
-    let mut actual_lines: Vec<&[u8]> = actual.split(|&c| c == b'\n').collect();
+    let mut expected_lines = comparison_lines(expected, params);
+    let mut actual_lines = comparison_lines(actual, params);
 
     let expected_lines_count = expected_lines.len() - 1;
     let actual_lines_count = actual_lines.len() - 1;
 
-    if expected_lines.last() == Some(&&b""[..]) {
+    if expected_lines.last().is_some_and(|l| l.raw.is_empty()) {
         expected_lines.pop();
     }
-    if actual_lines.last() == Some(&&b""[..]) {
+    if actual_lines.last().is_some_and(|l| l.raw.is_empty()) {
         actual_lines.pop();
     }
 
@@ -90,15 +90,16 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
 
     for result in diff::slice(&expected_lines, &actual_lines) {
         match result {
-            diff::Result::Left(&line) => {
-                current_expected.push(line);
+            diff::Result::Left(line) => {
+                current_expected.push(line.raw);
                 line_number_expected += 1;
             }
-            diff::Result::Right(&line) => {
-                current_actual.push(line);
+            diff::Result::Right(line) => {
+                current_actual.push(line.raw);
                 line_number_actual += 1;
             }
-            diff::Result::Both(&line1, &line2) => {
+            diff::Result::Both(line1, line2) => {
+                let (line1, line2) = (line1.raw, line2.raw);
                 let exp_missing_nl = line_number_expected > expected_lines_count;
                 let act_missing_nl = line_number_actual > actual_lines_count;
                 if exp_missing_nl != act_missing_nl {
