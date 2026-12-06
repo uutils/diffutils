@@ -491,8 +491,8 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Two `-` operands are the same stream whatever the skips (GNU cmp). Any other
-    // file is only known to equal itself when both sides skip the same bytes.
+    // A file is only known to be equal to itself when both sides skip the same bytes.
+    // `- -` always succeeds, as in GNU cmp.
     let same_skip = params.skip_a.unwrap_or(0) == params.skip_b.unwrap_or(0);
     if params.from == "-" && params.to == "-"
         || same_skip && same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
