@@ -47,6 +47,12 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // --ignore-matching-lines is only implemented for the normal format so
+    // far; fail instead of silently ignoring the option with other formats.
+    if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+        eprintln!("--ignore-matching-lines is not supported with this output format yet");
+        return ExitCode::from(2);
+    }
     // diff - FILE with a directory on stdin => diff DIRECTORY/FILE FILE
     if params.from == "-" && params.to != "-" {
         if let Some(from) = stdin_directory_entry(&params.to) {
@@ -173,9 +179,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     };
 
     let mut ifdef_differs = false;
+    let mut dropped_hunk = false;
     // run diff
     let result: Vec<u8> = match params.format {
-        Format::Normal => normal_diff::diff(&from_content, &to_content, params),
+        Format::Normal => {
+            let (res, dropped) = normal_diff::diff(&from_content, &to_content, params);
+            dropped_hunk = dropped;
+            res
+        }
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
         Format::Context => context_diff::diff(&from_content, &to_content, params),
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
@@ -256,8 +267,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         }
     }
     if !differs {
-        maybe_report_identical_files();
-        Outcome::Identical
+        if dropped_hunk {
+            // Every hunk was dropped by --ignore-matching-lines, but the
+            // files still differ, so report differences (exit status 1).
+            Outcome::Different
+        } else {
+            maybe_report_identical_files();
+            Outcome::Identical
+        }
     } else {
         Outcome::Different
     }
