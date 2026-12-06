@@ -151,6 +151,17 @@ fn cmp_same_file_with_skips(#[case] extra: &[&str], #[case] code: i32) {
     cmd.run().code_is(code);
 }
 
+// `- -` reads one stream, so GNU cmp reports it equal whatever the skips.
+#[test]
+fn cmp_stdin_twice_with_different_skips() {
+    let (_at, ts) = at_and_ts!();
+    ts.ucmd()
+        .args(&["-i", "2:3", "-", "-"])
+        .pipe_in("abcdef\n")
+        .succeeds()
+        .no_output();
+}
+
 #[test]
 fn cmp_one_file_empty() {
     let (at, ts) = at_and_ts!();

@@ -481,11 +481,11 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // The same file is only known to be equal to itself when both sides skip the same bytes.
+    // A file is only known to be equal to itself when both sides skip the same bytes.
+    // `- -` always succeeds, as in GNU cmp.
     let same_skip = params.skip_a.unwrap_or(0) == params.skip_b.unwrap_or(0);
-    if same_skip
-        && (params.from == "-" && params.to == "-"
-            || same_file::is_same_file(&params.from, &params.to).unwrap_or(false))
+    if params.from == "-" && params.to == "-"
+        || same_skip && same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
     {
         return ExitCode::SUCCESS;
     }
