@@ -262,17 +262,9 @@ fn push_output<T: Write>(
     let half_width = config.sdiff_half_width;
     let column_two_offset = config.sdiff_column_two_offset;
     let separator_pos = config.separator_pos;
-    let put_new_line = true; // should be false when | is allowed
-
-    // this involves a lot of the '|' mark, however, as it is not active,
-    // it is better to deactivate it as it introduces visual bug if
-    // the line is empty.
-    // if !left_ln.is_empty() {
-    //     put_new_line = put_new_line || (left_ln.last() == Some(&b'\n'));
-    // }
-    // if !right_ln.is_empty() {
-    //     put_new_line = put_new_line || (right_ln.last() == Some(&b'\n'));
-    // }
+    // The row ends with a newline unless neither side has one (a last line
+    // without a trailing newline).
+    let put_new_line = left_ln.ends_with(b"\n") || right_ln.ends_with(b"\n");
 
     process_half_line(
         left_ln,
@@ -614,15 +606,37 @@ mod tests {
                 expanded,
                 ..Config::default()
             };
+            // Lines read from a file keep their trailing newline.
+            let terminated = |line: &str| match line {
+                "" => String::new(),
+                _ => format!("{line}\n"),
+            };
             let mut buf = vec![];
             push_output(
-                left_ln.as_bytes(),
-                right_ln.as_bytes(),
+                terminated(left_ln).as_bytes(),
+                terminated(right_ln).as_bytes(),
                 symbol,
                 &mut buf,
                 &config,
             )
             .unwrap();
+            assert_eq!(buf, expected.as_bytes());
+        }
+
+        #[rstest]
+        #[case::added_without_newline(b"", b"bar", b'>', "\t\t\t\t\t\t\t      >\tbar")]
+        #[case::deleted_without_newline(b"bar", b"", b'<', "bar\t\t\t\t\t\t\t      <")]
+        #[case::equal_without_newline(b"bar", b"bar", b' ', "bar\t\t\t\t\t\t\t\tbar")]
+        #[case::only_left_terminated(b"bar\n", b"bar", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        #[case::only_right_terminated(b"bar", b"bar\n", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        fn output_without_trailing_newline(
+            #[case] left_ln: &[u8],
+            #[case] right_ln: &[u8],
+            #[case] symbol: u8,
+            #[case] expected: &str,
+        ) {
+            let mut buf = vec![];
+            push_output(left_ln, right_ln, symbol, &mut buf, &Config::default()).unwrap();
             assert_eq!(buf, expected.as_bytes());
         }
     }
@@ -674,9 +688,9 @@ mod tests {
         #[case::interleaved_add_remove(
             "A\nB\nC\nD",
             "B\nX\nD\nY",
-            7,
-            3,
-            3,
+            6,
+            2,
+            2,
             &[("A", 1), ("X", 1), ("Y", 1)]
         )]
         #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 7, 3, 3, &[])]
@@ -714,10 +728,15 @@ mod tests {
             #[case] words: &[(&str, usize)],
         ) {
             let params = generate_params();
+            // Files keep the trailing newline of their last line.
+            let terminated = |file: &str| match file {
+                "" => String::new(),
+                _ => format!("{file}\n"),
+            };
             let mut output = vec![];
             diff(
-                from_file.as_bytes(),
-                to_file.as_bytes(),
+                terminated(from_file).as_bytes(),
+                terminated(to_file).as_bytes(),
                 &mut output,
                 &params,
             );
