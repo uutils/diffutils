@@ -114,6 +114,22 @@ fn expand_tabs_to_vec(line: &[u8], tabsize: usize) -> Vec<u8> {
     expanded
 }
 
+/// Removes the carriage return from every line that ends in "\r\n", for
+/// `--strip-trailing-cr`.
+pub fn strip_trailing_cr(content: &[u8]) -> Vec<u8> {
+    let mut stripped = Vec::with_capacity(content.len());
+    for line in content.split_inclusive(|&c| c == b'\n') {
+        match line.strip_suffix(b"\r\n") {
+            Some(text) => {
+                stripped.extend_from_slice(text);
+                stripped.push(b'\n');
+            }
+            None => stripped.extend_from_slice(line),
+        }
+    }
+    stripped
+}
+
 /// A line of text for diff comparison that can optionally ignore differences
 /// caused by tab expansion (-E / --ignore-tab-expansion).
 #[derive(Debug)]
