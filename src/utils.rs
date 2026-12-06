@@ -167,12 +167,33 @@ impl<'a> PartialEq for ComparisonLine<'a> {
 
 /// The marker to write before a line of the normal, context or unified
 /// format: `prefix`, without its trailing blanks if `line` is empty and
-/// `--suppress-blank-empty` is given.
+/// `--suppress-blank-empty` is given, or ending in a tab instead of a space
+/// with `-T` / `--initial-tab`.
 pub fn line_prefix<'a>(prefix: &'a [u8], line: &[u8], params: &Params) -> &'a [u8] {
     if params.suppress_blank_empty && line.is_empty() {
         prefix.trim_ascii_end()
+    } else if params.initial_tab {
+        initial_tab_prefix(prefix)
     } else {
         prefix
+    }
+}
+
+/// `prefix` with its trailing space turned into a tab, or a tab added after
+/// it, as GNU diff writes it with `-T`: `< ` becomes `<\t`, the unified
+/// context marker ` ` becomes `\t` and `+` becomes `+\t`.
+fn initial_tab_prefix(prefix: &[u8]) -> &[u8] {
+    match prefix {
+        b"< " => b"<\t",
+        b"> " => b">\t",
+        b"  " => b" \t",
+        b"! " => b"!\t",
+        b"+ " => b"+\t",
+        b"- " => b"-\t",
+        b" " => b"\t",
+        b"+" => b"+\t",
+        b"-" => b"-\t",
+        _ => prefix,
     }
 }
 
