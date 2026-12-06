@@ -1643,3 +1643,39 @@ fn unified_missing_newline_deletions_first() {
             s.ends_with("@@ -1 +1,2 @@\n-1\n\\ No newline at end of file\n+0\n+1\n")
         });
 }
+
+// Files without a common line used to need a table with one cell for every
+// pair of lines, so large ones aborted on a huge allocation.
+#[rstest]
+fn large_files_without_common_lines(
+    #[values(&[][..], &["-u"], &["-c"], &["-e"], &["-y"], &["-D", "NAME"])] format: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", &"\n".repeat(200_000));
+    at.write("file2", &"z\n".repeat(200_000));
+    let result = ts.ucmd().args(format).args(&["file1", "file2"]).run();
+    // The exit status of `-y` is not what this test is about.
+    if format != ["-y"] {
+        result.code_is(1);
+    }
+    result.stdout_str_check(|s| s.lines().count() >= 200_000);
+}
+
+// Large enough to leave the table-based comparison.
+#[test]
+fn large_files_with_one_deleted_line() {
+    let (at, ts) = at_and_ts!();
+    let lines: Vec<String> = (0..6000).map(|n| format!("line {n}")).collect();
+    at.write("file1", &(lines.join("\n") + "\n"));
+    let mut shorter = lines;
+    shorter.remove(3000);
+    at.write("file2", &(shorter.join("\n") + "\n"));
+    ts.ucmd()
+        .args(&["-u", "file1", "file2"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| {
+            s.ends_with(
+                "@@ -2998,7 +2998,6 @@\n line 2997\n line 2998\n line 2999\n-line 3000\n line 3001\n line 3002\n line 3003\n",
+            )
+        });
+}

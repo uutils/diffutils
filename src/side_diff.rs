@@ -351,7 +351,7 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
-    for result in diff::slice(&left_lines, &right_lines) {
+    for result in crate::lcs::diff_slices(&left_lines, &right_lines, |line| line.key()) {
         match result {
             Result::Left(left_ln) => push_output(left_ln.raw, b"", b'<', output, &config).unwrap(),
             Result::Right(right_ln) => {
