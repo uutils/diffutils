@@ -4,7 +4,7 @@
 // files that was distributed with this source code.
 
 use crate::bre::Bre;
-use crate::params::Params;
+use crate::params::{IgnoreWhiteSpace, Params};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -131,7 +131,8 @@ pub fn strip_trailing_cr(content: &[u8]) -> Vec<u8> {
 }
 
 /// A line of text for diff comparison that can optionally ignore differences
-/// caused by tab expansion (-E / --ignore-tab-expansion).
+/// caused by tab expansion (-E / --ignore-tab-expansion), case (-i) or white
+/// space (-Z, -b, -w).
 #[derive(Debug)]
 pub struct ComparisonLine<'a> {
     pub raw: &'a [u8],
@@ -148,10 +149,16 @@ impl<'a> ComparisonLine<'a> {
             } else {
                 Cow::Borrowed(raw)
             };
-        let key = if params.ignore_case {
+        let folded = if params.ignore_case {
             Cow::Owned(lowercase_key(&expanded, posix))
         } else {
             expanded
+        };
+        let key = match params.ignore_white_space {
+            IgnoreWhiteSpace::None => folded,
+            IgnoreWhiteSpace::Trailing => Cow::Owned(trim_trailing_white_space(&folded).to_vec()),
+            IgnoreWhiteSpace::Change => Cow::Owned(squeeze_white_space(&folded)),
+            IgnoreWhiteSpace::All => Cow::Owned(remove_white_space(&folded)),
         };
         Self { raw, key }
     }
@@ -161,13 +168,29 @@ fn ignore_case_is_posix(params: &Params) -> bool {
     params.ignore_case && is_posix_locale("LC_CTYPE")
 }
 
-/// Splits `content` into lines wrapped for comparison according to `params`.
-pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
+/// Wraps `lines` for comparison according to `params`.
+fn wrap_lines<'a>(
+    lines: impl Iterator<Item = &'a [u8]>,
+    params: &Params,
+) -> Vec<ComparisonLine<'a>> {
+    // Usually nothing is ignored; check that once per file, not per line.
+    if params.compares_lines_as_is() {
+        return lines
+            .map(|raw| ComparisonLine {
+                raw,
+                key: Cow::Borrowed(raw),
+            })
+            .collect();
+    }
     let posix = ignore_case_is_posix(params);
-    content
-        .split(|&c| c == b'\n')
+    lines
         .map(|line| ComparisonLine::new(line, params, posix))
         .collect()
+}
+
+/// Splits `content` into lines wrapped for comparison according to `params`.
+pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
+    wrap_lines(content.split(|&c| c == b'\n'), params)
 }
 
 /// Splits `content` into inclusive lines (preserving trailing newlines) wrapped for comparison.
@@ -175,11 +198,7 @@ pub fn comparison_lines_inclusive<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
-    let posix = ignore_case_is_posix(params);
-    content
-        .split_inclusive(|&c| c == b'\n')
-        .map(|line| ComparisonLine::new(line, params, posix))
-        .collect()
+    wrap_lines(content.split_inclusive(|&c| c == b'\n'), params)
 }
 
 impl<'a> std::ops::Deref for ComparisonLine<'a> {
@@ -434,20 +453,14 @@ impl<'a> FunctionLineFinder<'a> {
             }
         }
         self.next_line = self.next_line.max(end);
-        // C's isspace(): unlike `is_ascii_whitespace`, it includes vertical tab.
-        let is_space = |byte: &u8| byte.is_ascii_whitespace() || *byte == b'\x0b';
         let line = self.last_match?;
         let start = line
             .iter()
-            .position(|byte| !is_space(byte))
+            .position(|&byte| !is_white_space(byte))
             .unwrap_or(line.len());
         let line = &line[start..];
         let line = &line[..line.len().min(Self::MAX_WIDTH)];
-        let end = line
-            .iter()
-            .rposition(|byte| !is_space(byte))
-            .map_or(0, |last| last + 1);
-        Some(line[..end].to_vec())
+        Some(trim_trailing_white_space(line).to_vec())
     }
 }
 
@@ -615,6 +628,48 @@ pub mod testcmds {
     };
 }
 
+/// White space for `-Z`, `-b`, `-w` and `-F`: the bytes `isspace` accepts in
+/// the C locale, which unlike `is_ascii_whitespace` include vertical tab. GNU
+/// diff on Linux treats no other character as white space, not even in a UTF-8
+/// locale.
+fn is_white_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
+}
+
+/// Drops the white space at the end of `line`.
+fn trim_trailing_white_space(line: &[u8]) -> &[u8] {
+    let end = line
+        .iter()
+        .rposition(|&byte| !is_white_space(byte))
+        .map_or(0, |last| last + 1);
+    &line[..end]
+}
+
+/// Drops the white space at the end of `line` and turns every other run of
+/// white space into one space, for `-b`.
+fn squeeze_white_space(line: &[u8]) -> Vec<u8> {
+    let line = trim_trailing_white_space(line);
+    let mut key = Vec::with_capacity(line.len());
+    let mut in_white_space = false;
+    for &byte in line {
+        if !is_white_space(byte) {
+            key.push(byte);
+            in_white_space = false;
+        } else if !in_white_space {
+            key.push(b' ');
+            in_white_space = true;
+        }
+    }
+    key
+}
+
+/// Drops all the white space of `line`, for `-w`.
+fn remove_white_space(line: &[u8]) -> Vec<u8> {
+    let mut key = line.to_vec();
+    key.retain(|&byte| !is_white_space(byte));
+    key
+}
+
 /// Lowercases `raw` for `--ignore-case`: ASCII only when `posix`, or when `raw` is not UTF-8.
 fn lowercase_key(raw: &[u8], posix: bool) -> Vec<u8> {
     match std::str::from_utf8(raw) {
@@ -626,6 +681,15 @@ fn lowercase_key(raw: &[u8], posix: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn white_space_keys() {
+        let line = b" a \t\x0b b\r\x0c ";
+        assert_eq!(trim_trailing_white_space(line), b" a \t\x0b b");
+        assert_eq!(squeeze_white_space(line), b" a b");
+        assert_eq!(remove_white_space(line), b"ab");
+        assert_eq!(squeeze_white_space(b" \t\n"), b"");
+    }
 
     mod ignore_case {
         use super::*;
