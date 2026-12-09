@@ -63,6 +63,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
         actual_lines.pop();
     }
 
+    let newline_matters = !params.newline_at_eof_is_white_space();
     for result in diff::slice(&expected_lines, &actual_lines) {
         match result {
             diff::Result::Left(str) => {
@@ -81,8 +82,8 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
             }
             diff::Result::Both(str1, str2) => {
                 match (
-                    line_number_expected > expected_lines_count,
-                    line_number_actual > actual_lines_count,
+                    newline_matters && line_number_expected > expected_lines_count,
+                    newline_matters && line_number_actual > actual_lines_count,
                 ) {
                     (true, false) => {
                         line_number_expected += 1;

@@ -39,6 +39,15 @@ impl Mismatch {
         }
     }
 
+    /// Pushes an unchanged line, followed by a missing newline marker if it
+    /// is the from-file's last line and lacks its newline.
+    fn push_context(&mut self, line: &[u8], missing_nl: bool) {
+        self.lines.push(DiffLine::Context(line.to_vec()));
+        if missing_nl {
+            self.lines.push(DiffLine::MissingNL);
+        }
+    }
+
     /// Pushes an `Expected` deletion line before any trailing `Actual` insertion
     /// lines in the current change, so deletions always precede insertions.
     fn push_expected(&mut self, line: Vec<u8>, missing_nl: bool) {
@@ -69,8 +78,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let stop_early = params.brief && params.ignore_matching_lines.is_empty();
     let mut line_number_expected = 1;
     let mut line_number_actual = 1;
-    // the common lines before the current one, at most `context_size` of them
-    let mut context_queue: VecDeque<&[u8]> = VecDeque::with_capacity(context_size);
+    // the common lines before the current one, at most `context_size` of them,
+    // each with whether it is the from-file's last line and lacks its newline
+    let mut context_queue: VecDeque<(&[u8], bool)> = VecDeque::with_capacity(context_size);
     // more than any gap within a hunk, so that the first change starts a hunk
     let mut lines_since_mismatch = max_hunk_gap(context_size, false) + 1;
     let mut results = Vec::new();
@@ -92,11 +102,13 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
         actual_lines.pop();
     }
 
+    // whether one file can lack the final newline and still match the other
+    let newline_matters = !params.newline_at_eof_is_white_space();
     let edits = compare_lines(
         &expected_lines,
         &actual_lines,
-        expected_lines.len() as u32 > expected_lines_count,
-        actual_lines.len() as u32 > actual_lines_count,
+        newline_matters && expected_lines.len() as u32 > expected_lines_count,
+        newline_matters && actual_lines.len() as u32 > actual_lines_count,
     );
     for (index, edit) in edits.iter().enumerate() {
         let is_change = !matches!(edit, diff::Result::Both(..));
@@ -115,9 +127,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 // the queue also holds lines of the trailing context
                 already_written -= lines_since_mismatch.saturating_sub(context_size);
             }
-            for line in context_queue.drain(..).skip(already_written) {
+            for (line, missing_nl) in context_queue.drain(..).skip(already_written) {
                 debug_assert!(mismatch.lines.last() != Some(&DiffLine::MissingNL));
-                mismatch.lines.push(DiffLine::Context(line.to_vec()));
+                mismatch.push_context(line, missing_nl);
             }
             mismatch.ignored &= ignored;
             lines_since_mismatch = 0;
@@ -136,18 +148,16 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 line_number_actual += 1;
             }
             diff::Result::Both(str1, _) => {
+                // the to-file may still go on when the newline counts as white space
+                let missing_nl = line_number_expected > expected_lines_count;
                 if lines_since_mismatch < context_size {
-                    mismatch.lines.push(DiffLine::Context(str1.to_vec()));
-                    // both files lack the final newline, or neither does
-                    if line_number_expected > expected_lines_count {
-                        mismatch.lines.push(DiffLine::MissingNL);
-                    }
+                    mismatch.push_context(str1, missing_nl);
                 }
                 if context_queue.len() >= context_size {
                     let _ = context_queue.pop_front();
                 }
                 if context_size > 0 {
-                    context_queue.push_back(str1.raw);
+                    context_queue.push_back((str1.raw, missing_nl));
                 }
                 lines_since_mismatch += 1;
                 line_number_expected += 1;
