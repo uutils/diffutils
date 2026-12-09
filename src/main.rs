@@ -11,8 +11,6 @@ use std::{
     process::ExitCode,
 };
 
-use diffutilslib::ses;
-
 mod bre;
 mod cmp;
 mod color;
@@ -23,6 +21,7 @@ mod ed_diff;
 mod macros;
 mod normal_diff;
 mod params;
+mod ses;
 mod side_diff;
 mod unified_diff;
 mod utils;

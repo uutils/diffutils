@@ -124,7 +124,6 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<u8> {
     // See https://www.gnu.org/software/diffutils/manual/html_node/Detailed-Normal.html
     // for details on the syntax of the normal format.
     let mut output = Vec::new();
-
     let diff_results = make_diff(expected, actual, params);
     if params.brief && !diff_results.is_empty() {
         write!(&mut output, "\0").unwrap();

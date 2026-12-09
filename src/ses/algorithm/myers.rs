@@ -56,23 +56,11 @@ impl Workspace {
     }
 }
 
-/// A maximal diagonal run of identical elements (`old[start_x..start_x + len] == new[start_y..start_y + len]`).
+/// A maximal diagonal run of matching elements.
 ///
-/// In Myers' divide-and-conquer bisection, the middle snake connects
-/// a forward furthest-reaching path with a backward furthest-reaching path.
-/// Coordinates are expressed relative to the containing edit box.
-///
-/// # Note on Myers' Paper Terminology
-/// In Section 2 of Myers' 1986 paper (*"An O(ND) Difference Algorithm and Its Variations"*),
-/// a "snake" is formally defined as an atomic search-frontier step: one edit move
-/// (horizontal deletion or vertical insertion of cost 1) followed by zero or more diagonal edges
-/// (matches of cost 0).
-///
-/// In Section 4 (the linear-space divide-and-conquer refinement) and in this struct,
-/// `Snake` represents strictly the maximal diagonal run of identical elements (`Δx == Δy == len`)
-/// where the forward and backward search frontiers meet. The edit moves are not part of
-/// the snake itself; they belong to the subproblems on either side of it. This ensures
-/// `Δx == Δy == len` by construction and allows clean bisection of [`EditBox`].
+/// Represents the middle snake where forward and backward
+/// frontiers meet in Myers' divide-and-conquer algorithm.
+/// Edit moves are excluded; `Δx == Δy == len`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Snake {
     pub start_x: usize,
