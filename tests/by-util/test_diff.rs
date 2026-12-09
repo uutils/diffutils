@@ -1476,6 +1476,110 @@ fn ignore_case_context_lines() {
         .stdout_contains("  COMMON LINE\n! diff1\n--- 1,2 ----\n  common line\n! diff2\n");
 }
 
+#[rstest]
+#[case::trailing(&["-Z"], 1)]
+#[case::trailing_long(&["--ignore-trailing-space"], 1)]
+#[case::change(&["-b"], 0)]
+#[case::change_long(&["--ignore-space-change"], 0)]
+#[case::all(&["-w"], 0)]
+#[case::all_long(&["--ignore-all-space"], 0)]
+#[case::change_and_trailing(&["-Z", "-b"], 0)]
+fn ignore_white_space(#[case] options: &[&str], #[case] code: i32) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "int main()\n{\n  return 0; \n}\n");
+    at.write("b", "int  main()\n{\n\treturn 0;\n}\n");
+    let result = ts.ucmd().args(options).args(&["a", "b"]).run();
+    result.code_is(code);
+    if code == 0 {
+        result.no_stdout();
+    } else {
+        result.stdout_is(
+            "1c1\n< int main()\n---\n> int  main()\n3c3\n<   return 0; \n---\n> \treturn 0;\n",
+        );
+    }
+}
+
+// Each level ignores more: -Z only white space at the end of a line, -b also
+// a change in its amount, -w all of it. \r, \v and \f are white space too.
+#[rstest]
+#[case::trailing("a\n", "a \t\r\x0b\x0c\n", &[true, true, true])]
+#[case::amount("a b\n", "a \t b\n", &[false, true, true])]
+#[case::leading(" a\n", "a\n", &[false, false, true])]
+#[case::added("a b\n", "ab\n", &[false, false, true])]
+#[case::backspace("a b\n", "a\x08b\n", &[false, false, false])]
+fn ignore_white_space_levels(#[case] from: &str, #[case] to: &str, #[case] same: &[bool; 3]) {
+    let (at, ts) = at_and_ts!();
+    at.write("f", from);
+    at.write("t", to);
+    for (option, same) in ["-Z", "-b", "-w"].into_iter().zip(same) {
+        ts.ucmd()
+            .args(&[option, "f", "t"])
+            .run()
+            .code_is(if *same { 0 } else { 1 });
+    }
+}
+
+#[test]
+fn ignore_white_space_with_ignore_case() {
+    let (at, ts) = at_and_ts!();
+    at.write("f", "A B\n");
+    at.write("t", "a  b\n");
+    ts.ucmd()
+        .args(&["-i", "-b", "f", "t"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd().args(&["-b", "f", "t"]).fails_with_code(1);
+}
+
+// The newline at the end of a file is white space, so a last line without
+// one matches the same line with one.
+#[rstest]
+fn ignore_white_space_missing_newline(
+    #[values("-Z", "-b", "-w")] option: &str,
+    #[values(&[][..], &["-u"], &["-c"], &["-q"], &["-D", "X"])] format: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("f", "a");
+    at.write("t", "a\n");
+    let result = ts
+        .ucmd()
+        .arg(option)
+        .args(format)
+        .args(&["f", "t"])
+        .succeeds();
+    if format.first() == Some(&"-D") {
+        result.stdout_is("a\n");
+    } else {
+        result.no_stdout();
+    }
+}
+
+// The common last line is shown with a missing newline marker on the side
+// that lacks the newline.
+#[rstest]
+#[case::unified_from(&["-u"], "1\na", "2\na\n", "--- f\n+++ t\n@@ -1,2 +1,2 @@\n-1\n+2\n a\n\\ No newline at end of file\n")]
+#[case::unified_to(&["-u"], "1\na\n", "2\na", "--- f\n+++ t\n@@ -1,2 +1,2 @@\n-1\n+2\n a\n")]
+#[case::unified_more_lines(&["-u"], "a", "a\n\n", "--- f\n+++ t\n@@ -1 +1,2 @@\n a\n\\ No newline at end of file\n+\n")]
+#[case::context_from(&["-c"], "1\na", "2\na\n", "*** f\n--- t\n***************\n*** 1,2 ****\n! 1\n  a\n\\ No newline at end of file\n--- 1,2 ----\n! 2\n  a\n")]
+#[case::context_to(&["-c"], "1\na\n", "2\na", "*** f\n--- t\n***************\n*** 1,2 ****\n! 1\n  a\n--- 1,2 ----\n! 2\n  a\n\\ No newline at end of file\n")]
+#[case::normal(&[], "1\na", "2\na\n", "1c1\n< 1\n---\n> 2\n")]
+fn ignore_white_space_missing_newline_context(
+    #[case] format: &[&str],
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] expected: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("f", from);
+    at.write("t", to);
+    ts.ucmd()
+        .arg("-b")
+        .args(format)
+        .args(&["--label", "f", "--label", "t", "f", "t"])
+        .fails_with_code(1)
+        .stdout_is(expected);
+}
+
 #[test]
 fn width_option_forms() {
     let (at, ts) = at_and_ts!();

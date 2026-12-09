@@ -34,6 +34,15 @@ impl Mismatch {
         }
     }
 
+    /// Pushes an unchanged line, followed by a missing newline marker if it
+    /// is the from-file's last line and lacks its newline.
+    fn push_context(&mut self, line: &[u8], missing_nl: bool) {
+        self.lines.push(DiffLine::Context(line.to_vec()));
+        if missing_nl {
+            self.lines.push(DiffLine::MissingNL);
+        }
+    }
+
     /// Pushes an `Expected` deletion line before any trailing `Actual` insertion
     /// lines in the current change, so deletions always precede insertions.
     fn push_expected(&mut self, line: Vec<u8>, missing_nl: bool) {
@@ -63,7 +72,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let stop_early = params.brief;
     let mut line_number_expected = 1;
     let mut line_number_actual = 1;
-    let mut context_queue: VecDeque<&[u8]> = VecDeque::with_capacity(context_size);
+    // Unchanged lines waiting to lead into the next hunk, each with whether
+    // it is the from-file's last line and lacks its newline.
+    let mut context_queue: VecDeque<(&[u8], bool)> = VecDeque::with_capacity(context_size);
     // Like GNU diff, keep changes in one hunk while at most twice the context
     // size of unchanged lines separates them.
     let max_gap = 2 * context_size;
@@ -98,8 +109,8 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                     );
                 }
 
-                while let Some(line) = context_queue.pop_front() {
-                    mismatch.lines.push(DiffLine::Context(line.to_vec()));
+                while let Some((line, missing_nl)) = context_queue.pop_front() {
+                    mismatch.push_context(line, missing_nl);
                 }
 
                 let missing_nl = line_number_expected > expected_lines_count;
@@ -116,9 +127,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                     );
                 }
 
-                while let Some(line) = context_queue.pop_front() {
+                while let Some((line, missing_nl)) = context_queue.pop_front() {
                     debug_assert!(mismatch.lines.last() != Some(&DiffLine::MissingNL));
-                    mismatch.lines.push(DiffLine::Context(line.to_vec()));
+                    mismatch.push_context(line, missing_nl);
                 }
 
                 mismatch.lines.push(DiffLine::Actual(str.to_vec()));
@@ -129,17 +140,19 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 lines_since_mismatch = 0;
             }
             diff::Result::Both(str1, str2) => {
-                // if one of them is missing a newline and the other isn't, then they don't actually match
-                if (line_number_actual > actual_lines_count)
-                    && (line_number_expected > expected_lines_count)
-                {
+                let expected_missing_nl = line_number_expected > expected_lines_count;
+                let actual_missing_nl = line_number_actual > actual_lines_count;
+                // if one of them is missing a newline and the other isn't, then they
+                // don't actually match, unless the newline counts as white space
+                let newline_matters = !params.newline_at_eof_is_white_space();
+                if actual_missing_nl && expected_missing_nl {
                     // this is the last line: lines still in the queue are past
                     // the trailing context and there is no next hunk to lead into
                     if lines_since_mismatch < context_size {
                         mismatch.lines.push(DiffLine::Context(str1.to_vec()));
                         mismatch.lines.push(DiffLine::MissingNL);
                     }
-                } else if line_number_actual > actual_lines_count {
+                } else if newline_matters && actual_missing_nl {
                     if lines_since_mismatch > max_gap {
                         results.push(mismatch);
                         mismatch = Mismatch::new(
@@ -147,15 +160,15 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                             line_number_actual - context_queue.len() as u32,
                         );
                     }
-                    while let Some(line) = context_queue.pop_front() {
+                    while let Some((line, missing_nl)) = context_queue.pop_front() {
                         debug_assert!(mismatch.lines.last() != Some(&DiffLine::MissingNL));
-                        mismatch.lines.push(DiffLine::Context(line.to_vec()));
+                        mismatch.push_context(line, missing_nl);
                     }
                     mismatch.push_expected(str1.to_vec(), false);
                     mismatch.lines.push(DiffLine::Actual(str2.to_vec()));
                     mismatch.lines.push(DiffLine::MissingNL);
                     lines_since_mismatch = 0;
-                } else if line_number_expected > expected_lines_count {
+                } else if newline_matters && expected_missing_nl {
                     if lines_since_mismatch > max_gap {
                         results.push(mismatch);
                         mismatch = Mismatch::new(
@@ -163,9 +176,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                             line_number_actual - context_queue.len() as u32,
                         );
                     }
-                    while let Some(line) = context_queue.pop_front() {
+                    while let Some((line, missing_nl)) = context_queue.pop_front() {
                         debug_assert!(mismatch.lines.last() != Some(&DiffLine::MissingNL));
-                        mismatch.lines.push(DiffLine::Context(line.to_vec()));
+                        mismatch.push_context(line, missing_nl);
                     }
                     mismatch.push_expected(str1.to_vec(), true);
                     mismatch.lines.push(DiffLine::Actual(str2.to_vec()));
@@ -176,9 +189,9 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                         let _ = context_queue.pop_front();
                     }
                     if lines_since_mismatch < context_size {
-                        mismatch.lines.push(DiffLine::Context(str1.to_vec()));
+                        mismatch.push_context(str1, expected_missing_nl);
                     } else if context_size > 0 {
-                        context_queue.push_back(str1.raw);
+                        context_queue.push_back((str1.raw, expected_missing_nl));
                     }
                     lines_since_mismatch += 1;
                 }
@@ -195,7 +208,10 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     results.push(mismatch);
     results.remove(0);
 
-    if results.is_empty() && expected_lines_count != actual_lines_count {
+    if results.is_empty()
+        && expected_lines_count != actual_lines_count
+        && !params.newline_at_eof_is_white_space()
+    {
         let mut mismatch = Mismatch::new(expected_lines.len() as u32, actual_lines.len() as u32);
         // empty diff and only expected lines has a missing line at end
         if expected_lines_count != expected_lines.len() as u32 {
