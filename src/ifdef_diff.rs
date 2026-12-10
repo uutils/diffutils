@@ -88,7 +88,7 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
     let mut current_expected: Vec<&[u8]> = Vec::new();
     let mut current_actual: Vec<&[u8]> = Vec::new();
 
-    for result in diff::slice(&expected_lines, &actual_lines) {
+    for result in crate::lcs::diff_slices(&expected_lines, &actual_lines, |line| *line) {
         match result {
             diff::Result::Left(line) => {
                 current_expected.push(line.raw);
