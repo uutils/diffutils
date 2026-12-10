@@ -115,6 +115,40 @@ fn stdin_twice_normal_prints_nothing() {
         .no_stdout();
 }
 
+// -T puts a tab between the line marker and the line, as GNU diff does.
+#[rstest]
+#[case::normal(&["-T"], "2c2\n<\tb\n---\n>\tB\n4a5\n>\td\n")]
+#[case::normal_long(&["--initial-tab"], "2c2\n<\tb\n---\n>\tB\n4a5\n>\td\n")]
+#[case::unified(&["-T", "-u"], "@@ -1,4 +1,5 @@\n\ta\n-\tb\n+\tB\n\t\n\tc\tx\n+\td\n")]
+#[case::unified_suppress_blank_empty(
+    &["-T", "-u", "--suppress-blank-empty"],
+    "@@ -1,4 +1,5 @@\n\ta\n-\tb\n+\tB\n\n\tc\tx\n+\td\n"
+)]
+#[case::unified_expand_tabs(&["-T", "-t", "-u"], "@@ -1,4 +1,5 @@\n\ta\n-\tb\n+\tB\n\t\n\tc       x\n+\td\n")]
+#[case::context(
+    &["-T", "-c"],
+    "***************\n*** 1,4 ****\n \ta\n!\tb\n \t\n \tc\tx\n--- 1,5 ----\n \ta\n!\tB\n \t\n \tc\tx\n+\td\n"
+)]
+#[case::ed(&["-T", "-e"], "4a\nd\n.\n2c\nB\n.\n")]
+fn initial_tab(#[case] args: &[&str], #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\n\nc\tx\n");
+    at.write("file2", "a\nB\n\nc\tx\nd\n");
+    let result = ts
+        .ucmd()
+        .args(args)
+        .args(&["file1", "file2"])
+        .fails_with_code(1);
+    // drop the file headers of the unified and context formats
+    let stdout = result.stdout_str();
+    let body = if args.contains(&"-u") || args.contains(&"-c") {
+        stdout.splitn(3, '\n').nth(2).unwrap()
+    } else {
+        stdout
+    };
+    assert_eq!(body, expected);
+}
+
 #[rstest]
 fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
