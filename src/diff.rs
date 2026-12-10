@@ -59,6 +59,17 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             params.from = from;
         }
     }
+    // Standard input that is not a directory has no entry to compare with
+    // one in the directory operand.
+    let stdin_against_directory = (params.from == "-" && Path::new(&params.to).is_dir())
+        || (params.to == "-" && Path::new(&params.from).is_dir());
+    if stdin_against_directory && !stdin_is_directory() {
+        eprintln!(
+            "{}: cannot compare '-' to a directory",
+            params.executable.to_string_lossy()
+        );
+        return ExitCode::from(2);
+    }
     let both_directories = Path::new(&params.from).is_dir() && Path::new(&params.to).is_dir();
     // Directories, and files whose symbolic links are not followed, are
     // compared by type before their contents.
@@ -336,16 +347,8 @@ fn print_files_differ(kind: &str, params: &Params) {
 /// itself where it links to the open file, as with Linux procfs.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn stdin_directory_entry(other: &OsString) -> Option<OsString> {
-    use std::os::fd::AsFd;
-
-    let stdin_is_dir = io::stdin()
-        .as_fd()
-        .try_clone_to_owned()
-        .ok()
-        .and_then(|fd| fs::File::from(fd).metadata().ok())
-        .is_some_and(|metadata| metadata.is_dir());
     let other = Path::new(other);
-    if !stdin_is_dir || other.is_dir() {
+    if !stdin_is_directory() || other.is_dir() {
         return None;
     }
     Some(
@@ -358,4 +361,21 @@ fn stdin_directory_entry(other: &OsString) -> Option<OsString> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn stdin_directory_entry(_other: &OsString) -> Option<OsString> {
     None
+}
+
+#[cfg(unix)]
+fn stdin_is_directory() -> bool {
+    use std::os::fd::AsFd;
+
+    io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .ok()
+        .and_then(|fd| fs::File::from(fd).metadata().ok())
+        .is_some_and(|metadata| metadata.is_dir())
+}
+
+#[cfg(not(unix))]
+fn stdin_is_directory() -> bool {
+    false
 }
