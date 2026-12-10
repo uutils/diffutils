@@ -48,6 +48,24 @@ fn no_differences_side_by_side() {
         .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
 }
 
+// A deleted line and an added line in the same change share one row marked
+// '|'; the lines left over keep '<' or '>'. A missing newline at the end of
+// the right line gives '/', and of the left line alone '\'.
+#[rstest]
+#[case::more_deleted("b1\nb2\nb3\n", "X\n", "b1\t\t   |\tX\nb2\t\t   <\nb3\t\t   <\n")]
+#[case::more_added("X\n", "b1\nb2\n", "X\t\t   |\tb1\n\t\t   >\tb2\n")]
+#[case::left_lacks_newline("p", "q\n", "p\t\t   \\\tq\n")]
+#[case::right_lacks_newline("p\n", "q", "p\t\t   /\tq\n")]
+fn side_by_side_changed_lines(#[case] left: &str, #[case] right: &str, #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", left);
+    at.write("file2", right);
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file2"])
+        .run()
+        .stdout_is(expected);
+}
+
 // Ifdef output of two identical files is the file itself.
 #[test]
 fn no_differences_ifdef() {
@@ -958,9 +976,9 @@ fn compare_file_to_directory() {
 // Regression for #269: the `-y` gutter marker must sit at the middle of the gutter.
 #[rstest]
 // --expand-tabs: padding is spaces.
-#[case::expand_tabs(&["--expand-tabs"], "aa                 <\n                   >    bb\n")]
+#[case::expand_tabs(&["--expand-tabs"], "aa                 |    bb\n")]
 // Default (expand_tabs: false): padding goes through the tab path.
-#[case::tabs(&[], "aa\t\t   <\n\t\t   >\tbb\n")]
+#[case::tabs(&[], "aa\t\t   |\tbb\n")]
 fn sdiff_gutter_marker_column(#[case] options: &[&str], #[case] expected: &str) {
     let (at, ts) = at_and_ts!();
     at.write("file1", "aa\n");
@@ -1493,10 +1511,7 @@ fn width_option_forms() {
             .args(&["w1", "w2"])
             .succeeds()
             .stderr_is("")
-            // Note: GNU diff side-by-side format prints changed lines side-by-side
-            // (e.g. "x     |\ty\n", see #396), while uutils side_diff currently emits
-            // diffs with '<' and '>'. We pin current behavior here.
-            .stdout_is("x     <\n      >\ty\n");
+            .stdout_is("x     |\ty\n");
     }
     ts.ucmd()
         .args(&["--tabsize", "4", "w1", "w2"])
