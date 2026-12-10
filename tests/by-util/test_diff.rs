@@ -1555,6 +1555,42 @@ fn ignore_tab_expansion() {
 }
 
 #[test]
+fn strip_trailing_cr() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "x\r\ny\r\nz\r\n");
+    at.write("b", "x\ny\nz\n");
+    at.write("c", "x\r\nY\r\nz\r\n");
+
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd()
+        .args(&["-q", "--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd().args(&["a", "b"]).fails_with_code(1);
+
+    // The carriage returns are not printed either.
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("2c2\n< Y\n---\n> y\n");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "-u", "-L", "c", "-L", "b", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("--- c\n+++ b\n@@ -1,3 +1,3 @@\n x\n-Y\n+y\n z\n");
+
+    // Only a carriage return right before a newline is removed.
+    at.write("d", "x\r\r\ny\r");
+    at.write("e", "x\r\ny\r");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "d", "e"])
+        .fails_with_code(1)
+        .stdout_is("1c1\n< x\r\n---\n> x\n");
+}
+
+#[test]
 fn ignore_tab_expansion_custom_tabsize() {
     let (at, ts) = at_and_ts!();
     at.write("a", "a\tb\n");
