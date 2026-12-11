@@ -122,6 +122,12 @@ mod diffutils_diff {
         bench_diff(bencher, from, to);
     }
 
+    #[divan::bench(args = [100, MB], sample_count = 10)]
+    fn diff_compare_files_completely_different(bencher: Bencher, bytes: u64) {
+        let (from, to) = get_context().get_test_files_completely_different(bytes);
+        bench_diff(bencher, from, to);
+    }
+
     // bench original GNU diff
     #[cfg(not(codspeed))]
     #[divan::bench(args = FILE_SIZE_KILO_BYTES)]
@@ -197,7 +203,7 @@ mod prepare {
     use rand::RngExt;
     use tempfile::TempDir;
 
-    use crate::{CHANGE_CHAR, FILE_SIZE_KILO_BYTES, NUM_DIFF, TEMP_DIR};
+    use crate::{CHANGE_CHAR, FILE_SIZE_KILO_BYTES, MB, NUM_DIFF, TEMP_DIR};
 
     // file lines and .txt will be added
     const FROM_FILE: &str = "from_file";
@@ -211,6 +217,7 @@ mod prepare {
         pub dir: String,
         pub files_equal: Vec<(String, String)>,
         pub files_different: Vec<(String, String)>,
+        pub files_completely_different: Vec<(String, String)>,
     }
 
     impl BenchContext {
@@ -229,6 +236,11 @@ mod prepare {
         pub fn get_test_files_different(&self, kb: u64) -> &(String, String) {
             let p = FILE_SIZE_KILO_BYTES.iter().position(|f| *f == kb).unwrap();
             &self.files_different[p]
+        }
+
+        pub fn get_test_files_completely_different(&self, kb: u64) -> &(String, String) {
+            let p = [100, MB].iter().position(|f| *f == kb).unwrap();
+            &self.files_completely_different[p]
         }
     }
 
@@ -259,6 +271,11 @@ mod prepare {
                 let f = generate_test_files_bytes(ctx.get_path(), kb * 1000, NUM_DIFF, "df")
                     .expect("generate_test_files failed");
                 ctx.files_different.push(f);
+            }
+            for kb in [100, MB] {
+                let f = generate_test_files_bytes(ctx.get_path(), kb * 1000, u64::MAX, "disjoint")
+                    .expect("generate_test_files failed");
+                ctx.files_completely_different.push(f);
             }
 
             ctx
@@ -349,7 +366,8 @@ mod prepare {
             if num_differences == 0 {
                 writer_to.write_all(&line_buffer)?;
             } else {
-                if i % change_every_n_lines == 0 && n_lines - i > 2 {
+                if i % change_every_n_lines == 0 && (num_differences >= n_lines || n_lines - i > 2)
+                {
                     line_buffer[5] = CHANGE_CHAR;
                 }
                 writer_to.write_all(&line_buffer)?;
@@ -368,6 +386,9 @@ mod prepare {
             }
             line_buffer[missing - 1] = b'\n';
             writer_from.write_all(&line_buffer[0..missing])?;
+            if num_differences >= n_lines && missing > 1 {
+                line_buffer[0] = CHANGE_CHAR;
+            }
             writer_to.write_all(&line_buffer[0..missing])?;
         }
 
