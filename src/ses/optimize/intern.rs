@@ -3,8 +3,9 @@
 // For the full copyright and license information, please view the LICENSE-*
 // files that was distributed with this source code.
 
-use crate::ses::optimize::fxhasher::{FxBuildHasher, FxHashMap};
 use core::hash::{Hash, Hasher};
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 /// Internal key wrapper whose `Hash` implementation writes slice bytes directly,
 /// avoiding `std`'s extra `write_usize(len)` prefix call since [`crate::ses::optimize::fxhasher::FxHasher`]
