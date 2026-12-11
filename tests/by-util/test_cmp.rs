@@ -20,6 +20,16 @@ fn cmp_help(#[case] args: &[&str]) {
         .stdout_only("Usage: cmp <from> <to>\n");
 }
 
+#[rstest]
+#[case::short("-v")]
+#[case::long("--version")]
+fn cmp_version(#[case] arg: &str) {
+    new_ucmd!().arg(arg).succeeds().stdout_only(format!(
+        "cmp (uutils diffutils) {}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+}
+
 // A file whose metadata length is 0 but which still yields bytes (/dev/zero)
 // collapses the offset column to two characters, so the padding subtraction
 // underflowed once the running offset reached three digits.

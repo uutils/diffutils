@@ -34,6 +34,7 @@ pub struct Params {
     verbose: bool,
     quiet: bool,
     help: bool,
+    version: bool,
 }
 
 #[inline]
@@ -203,6 +204,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
         }
         if param == "--help" {
             params.help = true;
+            return Ok(params);
+        }
+        if param == "-v" || param == "--version" {
+            params.version = true;
             return Ok(params);
         }
         if param_str.starts_with('-') {
@@ -478,6 +483,11 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
 
     if params.help {
         println!("{}", usage_string(&params.executable.to_string_lossy()));
+        return ExitCode::SUCCESS;
+    }
+
+    if params.version {
+        println!("cmp (uutils diffutils) {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
 
@@ -769,6 +779,15 @@ mod tests {
         let params = parse(args).unwrap();
         assert!(params.help);
         assert_eq!(params.executable, os("cmp"));
+    }
+
+    #[rstest]
+    #[case::short(&["-v"])]
+    #[case::long(&["--version"])]
+    #[case::before_invalid(&["--version", "--invalid"])]
+    fn version(#[case] args: &[&str]) {
+        let params = parse(args).unwrap();
+        assert!(params.version);
     }
 
     #[rstest]

@@ -123,21 +123,34 @@ pub struct ComparisonLine<'a> {
 }
 
 impl<'a> ComparisonLine<'a> {
-    fn new(raw: &'a [u8], ignore_tab_expansion: bool, tabsize: usize) -> Self {
-        let key = if ignore_tab_expansion && (raw.contains(&b'\t') || raw.contains(&b'\x08')) {
-            Cow::Owned(expand_tabs_to_vec(raw, tabsize))
+    /// `posix` is whether `--ignore-case` folds only ASCII letters (see
+    /// [`lowercase_key`]); it is looked up once per file, not per line.
+    fn new(raw: &'a [u8], params: &Params, posix: bool) -> Self {
+        let expanded =
+            if params.ignore_tab_expansion && (raw.contains(&b'\t') || raw.contains(&b'\x08')) {
+                Cow::Owned(expand_tabs_to_vec(raw, params.tabsize))
+            } else {
+                Cow::Borrowed(raw)
+            };
+        let key = if params.ignore_case {
+            Cow::Owned(lowercase_key(&expanded, posix))
         } else {
-            Cow::Borrowed(raw)
+            expanded
         };
         Self { raw, key }
     }
 }
 
+fn ignore_case_is_posix(params: &Params) -> bool {
+    params.ignore_case && is_posix_locale("LC_CTYPE")
+}
+
 /// Splits `content` into lines wrapped for comparison according to `params`.
 pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
+    let posix = ignore_case_is_posix(params);
     content
         .split(|&c| c == b'\n')
-        .map(|line| ComparisonLine::new(line, params.ignore_tab_expansion, params.tabsize))
+        .map(|line| ComparisonLine::new(line, params, posix))
         .collect()
 }
 
@@ -146,9 +159,10 @@ pub fn comparison_lines_inclusive<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
+    let posix = ignore_case_is_posix(params);
     content
         .split_inclusive(|&c| c == b'\n')
-        .map(|line| ComparisonLine::new(line, params.ignore_tab_expansion, params.tabsize))
+        .map(|line| ComparisonLine::new(line, params, posix))
         .collect()
 }
 
@@ -526,9 +540,58 @@ pub mod testcmds {
     };
 }
 
+/// Lowercases `raw` for `--ignore-case`: ASCII only when `posix`, or when `raw` is not UTF-8.
+fn lowercase_key(raw: &[u8], posix: bool) -> Vec<u8> {
+    match std::str::from_utf8(raw) {
+        Ok(s) if !posix => s.to_lowercase().into_bytes(),
+        _ => raw.to_ascii_lowercase(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod ignore_case {
+        use super::*;
+
+        #[test]
+        fn basics() {
+            assert_eq!(
+                lowercase_key(b"Funky Stuff", false),
+                lowercase_key(b"fUNKy stuFf", false)
+            );
+            assert_eq!(
+                lowercase_key(b"hello", false),
+                lowercase_key(b"HELLO", false)
+            );
+            assert_ne!(
+                lowercase_key(b"hello", false),
+                lowercase_key(b"world", false)
+            );
+            assert_eq!(lowercase_key(b"", false), lowercase_key(b"", false));
+        }
+
+        #[test]
+        fn unicode_case_folding() {
+            let s1 = "AĀȀΆΑАӐḀἈＡ𐐀-Δ".as_bytes();
+            let s2 = "aāȁάαаӑḁἀａ𐐨-δ".as_bytes();
+            assert_eq!(lowercase_key(s1, false), lowercase_key(s2, false));
+            assert_ne!(lowercase_key(s1, true), lowercase_key(s2, true));
+        }
+
+        #[test]
+        fn non_utf8() {
+            assert_eq!(
+                lowercase_key(b"\xffa", false),
+                lowercase_key(b"\xffA", false)
+            );
+            assert_ne!(
+                lowercase_key(b"\xffa", false),
+                lowercase_key(b"\xfeA", false)
+            );
+        }
+    }
 
     mod expand_tabs {
         use super::*;

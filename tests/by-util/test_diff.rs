@@ -36,6 +36,85 @@ fn no_differences_report_identical_files(
         .stdout_is(format!("Files file1 and {second} are identical\n"));
 }
 
+// Side by side output still shows the lines of two identical files.
+#[test]
+fn no_differences_side_by_side() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    at.write("file2", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+}
+
+// Ifdef output of two identical files is the file itself.
+#[test]
+fn no_differences_ifdef() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    at.write("file2", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "-s", "file1", "file2"])
+        .succeeds()
+        .stdout_is("foo\nbar\nFiles file1 and file2 are identical\n");
+}
+
+// Comparing a file with itself still prints its lines in side by side and
+// ifdef output.
+#[test]
+fn same_file_prints_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "foo\nbar\n");
+    ts.ucmd()
+        .args(&["-D", "X", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+    ts.ucmd()
+        .args(&["-y", "--width=40", "file1", "file1"])
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+    ts.ucmd()
+        .args(&["-u", "file1", "file1"])
+        .succeeds()
+        .no_stdout();
+}
+
+// Standard input given as both files is read once and compared with itself,
+// so side by side and ifdef output print its lines, as GNU diff does.
+#[test]
+fn stdin_twice_ifdef_prints_lines() {
+    new_ucmd!()
+        .args(&["-D", "X", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\nbar\n");
+}
+
+#[test]
+fn stdin_twice_side_by_side_prints_lines() {
+    new_ucmd!()
+        .args(&["-y", "--width=40", "-", "-"])
+        .pipe_in("foo\nbar\n")
+        .succeeds()
+        .stdout_is("foo\t\t   foo\nbar\t\t   bar\n");
+}
+
+#[test]
+fn stdin_twice_normal_prints_nothing() {
+    new_ucmd!()
+        .args(&["-", "-"])
+        .pipe_in("foo\nbar\n")
+        // without lines to print, standard input is not read
+        .ignore_stdin_write_error()
+        .succeeds()
+        .no_stdout();
+}
+
 #[rstest]
 fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
@@ -1012,6 +1091,108 @@ fn function_lines() {
         .stderr_is("'\\(': Unmatched ( or \\(\n");
 }
 
+#[rstest]
+fn ignore_matching_lines(
+    #[values(
+        &["-I", "3"][..],
+        &["-I3"],
+        &["--ignore-matching-lines", "3"],
+        &["--ignore-matching-lines=3"]
+    )]
+    args: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(args)
+        .args(&["a", "b"])
+        .fails_with_code(1)
+        .stdout_is("1c1\n< 1a\n---\n> 1b\n");
+}
+
+#[test]
+fn ignore_matching_lines_invalid_re() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&["-Ix", "-I\\", "a", "b"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("'\\': Trailing backslash");
+}
+
+#[test]
+fn ignore_matching_lines_all_filtered() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&["-I", "1", "-I", "3", "a", "b"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
+// -E already makes the tab-expanded line equal, so there is no hunk for
+// -I to drop: the exit status must stay 0 instead of guessing from -I
+// being set.
+#[test]
+fn ignore_matching_lines_no_hunks_because_of_ignore_tab_expansion() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "x\ty\n");
+    at.write("b", "x       y\n");
+    ts.ucmd()
+        .args(&["-E", "-I", "x", "a", "b"])
+        .succeeds()
+        .no_stdout();
+}
+
+#[test]
+fn ignore_matching_lines_pure_add() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1\n2\n");
+    at.write("b", "1\n2\n3x\n");
+    ts.ucmd()
+        .args(&["-I", "3x", "a", "b"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
+#[test]
+fn ignore_matching_lines_pure_delete() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1\n3x\n2\n");
+    at.write("b", "1\n2\n");
+    ts.ucmd()
+        .args(&["-I", "3x", "a", "b"])
+        .fails_with_code(1)
+        .no_stdout();
+}
+
+#[test]
+fn ignore_matching_lines_all_filtered_brief() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&["-q", "-I", "1", "-I", "3", "a", "b"])
+        .fails_with_code(1)
+        .stdout_is("Files a and b differ\n");
+}
+
+#[test]
+fn ignore_matching_lines_unsupported_format() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1\n");
+    at.write("b", "2\n");
+    ts.ucmd()
+        .args(&["-u", "-I", "1", "a", "b"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("--ignore-matching-lines");
+}
+
 // A function line is cut at 40 bytes, even inside a multi-byte character.
 #[test]
 fn function_line_is_cut_at_40_bytes() {
@@ -1443,6 +1624,101 @@ fn test_large_input_diff() {
 }
 
 #[test]
+fn ignore_case() {
+    let (at, ts) = at_and_ts!();
+    at.write("i1", "Funky Stuff\n");
+    at.write("i2", "fUNKy stuFf\n");
+    for option in ["-i", "--ignore-case"] {
+        ts.ucmd()
+            .args(&[option, "i1", "i2"])
+            .succeeds()
+            .stdout_is("");
+    }
+    // Without -i the files still differ.
+    ts.ucmd().args(&["i1", "i2"]).fails_with_code(1);
+
+    // Overriding with --no-ignore-case
+    ts.ucmd()
+        .args(&["-i", "--no-ignore-case", "i1", "i2"])
+        .fails_with_code(1);
+
+    // Formats: unified, context, ed, side-by-side
+    ts.ucmd()
+        .args(&["-i", "-u", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-c", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-e", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-y", "--width=40", "i1", "i2"])
+        .succeeds()
+        .stdout_is("Funky Stuff\t   fUNKy stuFf\n");
+
+    // Unicode case folding: in UTF-8 locale, Unicode characters are folded
+    let (at, ts) = at_and_ts!();
+    at.write("u1", "AĀȀΆΑАӐḀἈＡ𐐀-Δ\n");
+    at.write("u2", "aāȁάαаӑḁἀａ𐐨-δ\n");
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-i", "u1", "u2"])
+        .succeeds()
+        .stdout_is("");
+
+    // In POSIX locale (LC_ALL=C), GNU diff only folds ASCII, so Unicode characters differ
+    ts.ucmd()
+        .env("LC_ALL", "C")
+        .args(&["-i", "u1", "u2"])
+        .fails_with_code(1);
+    ts.ucmd().args(&["u1", "u2"]).fails_with_code(1);
+}
+
+#[test]
+fn ignore_case_ifdef() {
+    let (at, ts) = at_and_ts!();
+    // Case-only differences are common lines: the first file's text is printed.
+    at.write("d1", "a\nB\n");
+    at.write("d2", "A\nb\n");
+    ts.ucmd()
+        .args(&["-i", "-D", "X", "d1", "d2"])
+        .succeeds()
+        .stdout_is("a\nB\n");
+    ts.ucmd().args(&["-D", "X", "d1", "d2"]).fails_with_code(1);
+
+    // A real change next to case-only differences.
+    at.write("e1", "a\nB\nc\n");
+    at.write("e2", "A\nb\nx\n");
+    ts.ucmd()
+        .args(&["-i", "-D", "X", "e1", "e2"])
+        .fails_with_code(1)
+        .stdout_is("a\nB\n#ifndef X\nc\n#else /* X */\nx\n#endif /* X */\n");
+}
+
+#[test]
+fn ignore_case_context_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("c1", "COMMON LINE\ndiff1\n");
+    at.write("c2", "common line\ndiff2\n");
+
+    // Unified diff: common line differing only in case is emitted as context from from-file
+    ts.ucmd()
+        .args(&["-i", "-u", "c1", "c2"])
+        .fails_with_code(1)
+        .stdout_contains(" COMMON LINE\n-diff1\n+diff2\n");
+
+    // Context diff: from-file hunk shows COMMON LINE, to-file hunk shows common line
+    ts.ucmd()
+        .args(&["-i", "-c", "c1", "c2"])
+        .fails_with_code(1)
+        .stdout_contains("  COMMON LINE\n! diff1\n--- 1,2 ----\n  common line\n! diff2\n");
+}
+
+#[test]
 fn width_option_forms() {
     let (at, ts) = at_and_ts!();
     at.write("w1", "x\n");
@@ -1577,6 +1853,127 @@ fn ignore_tab_expansion_with_differing_files() {
         .args(&["-E", "-u", "d1", "d2"])
         .fails_with_code(1)
         .stdout_contains(" header\t1\n-old line\n+new line\n footer\t2\n");
+}
+
+#[rstest]
+#[case::separate(&["-D", "FOO"])]
+#[case::joined(&["-DFOO"])]
+#[case::long(&["--ifdef=FOO"])]
+fn ifdef_diff_basic(#[case] flag: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nx\nc\n");
+    ts.ucmd()
+        .args(flag)
+        .args(&["file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nx\n#endif /* FOO */\nc\n");
+}
+
+#[test]
+fn ifdef_diff_identical() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nb\nc\n");
+    ts.ucmd()
+        .args(&["-D", "FOO", "file1", "file2"])
+        .succeeds()
+        .stdout_is("a\nb\nc\n");
+}
+
+#[test]
+fn ifdef_diff_identical_report() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\nc\n");
+    at.write("file2", "a\nb\nc\n");
+    ts.ucmd()
+        .args(&["-DFOO", "-s", "file1", "file2"])
+        .succeeds()
+        .stdout_is("a\nb\nc\nFiles file1 and file2 are identical\n");
+}
+
+#[test]
+fn ifdef_diff_brief() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\n");
+    at.write("file2", "a\nx\n");
+    ts.ucmd()
+        .args(&["--ifdef=FOO", "-q", "file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("Files file1 and file2 differ\n");
+}
+
+#[test]
+fn ifdef_diff_conflict_error() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\n");
+    at.write("file2", "b\n");
+    ts.ucmd()
+        .args(&["-D", "FOO", "-u", "file1", "file2"])
+        .fails_with_code(2)
+        .stderr_contains("Conflicting output style options");
+}
+
+#[test]
+fn ifdef_diff_missing_newline() {
+    let (at, ts) = at_and_ts!();
+    // Identical files without trailing newline: GNU diff outputs with newline.
+    at.write("f_nonl1", "a\nb");
+    at.write("f_nonl2", "a\nb");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nonl2"])
+        .succeeds()
+        .stdout_is("a\nb\n");
+
+    // One side missing trailing newline, one side with newline.
+    at.write("f_nl", "a\nb\n");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nl"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nb\n#endif /* FOO */\n");
+
+    // Both sides missing trailing newline, diff at EOF.
+    at.write("f_nonl3", "a\nc");
+    ts.ucmd()
+        .args(&["-DFOO", "f_nonl1", "f_nonl3"])
+        .fails_with_code(1)
+        .stdout_is("a\n#ifndef FOO\nb\n#else /* FOO */\nc\n#endif /* FOO */\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn ifdef_diff_non_utf8_macro() {
+    use std::os::unix::ffi::OsStringExt;
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\nb\n");
+    at.write("file2", "a\nx\n");
+    let macro_arg = std::ffi::OsString::from_vec(b"-DFOO\xffBAR".to_vec());
+    let res = ts
+        .ucmd()
+        .arg(macro_arg)
+        .args(&["file1", "file2"])
+        .fails_with_code(1);
+    assert_eq!(
+        res.stdout(),
+        b"a\n#ifndef FOO\xffBAR\nb\n#else /* FOO\xffBAR */\nx\n#endif /* FOO\xffBAR */\n"
+    );
+}
+
+#[test]
+fn ignore_case_with_ignore_tab_expansion() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "Hello\tWorld\n");
+    at.write("b", "hello   world\n");
+    ts.ucmd().args(&["-i", "a", "b"]).fails_with_code(1);
+    ts.ucmd().args(&["-E", "a", "b"]).fails_with_code(1);
+    ts.ucmd()
+        .args(&["-i", "-E", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd()
+        .args(&["-i", "-E", "-u", "a", "b"])
+        .succeeds()
+        .no_stdout();
 }
 
 #[test]

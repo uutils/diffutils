@@ -6,7 +6,7 @@
 use crate::color::{colorize, ColorWhen, Palette, PaletteError};
 use crate::params::{parse_params, Format, MissingFile, Params};
 use crate::utils::report_failure_to_read_input_file;
-use crate::{context_diff, dir_diff, ed_diff, normal_diff, side_diff, unified_diff};
+use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
 use std::env::ArgsOs;
 use std::ffi::OsString;
 use std::fs;
@@ -47,6 +47,12 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // --ignore-matching-lines is only implemented for the normal format so
+    // far; fail instead of silently ignoring the option with other formats.
+    if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+        eprintln!("--ignore-matching-lines is not supported with this output format yet");
+        return ExitCode::from(2);
+    }
     // diff - FILE with a directory on stdin => diff DIRECTORY/FILE FILE
     if params.from == "-" && params.to != "-" {
         if let Some(from) = stdin_directory_entry(&params.to) {
@@ -80,9 +86,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             );
         }
     };
+    // Side by side and ifdef output print the lines of identical files, so
+    // they still need the contents.
+    let prints_identical_lines = matches!(params.format, Format::SideBySide | Format::Ifdef);
+    // standard input given twice is compared with itself
+    let stdin_twice = params.from == "-" && params.to == "-";
     // if from and to are the same file, no need to perform any comparison
-    if params.from == "-" && params.to == "-"
-        || same_file::is_same_file(&params.from, &params.to).unwrap_or(false)
+    if !prints_identical_lines
+        && (stdin_twice || same_file::is_same_file(&params.from, &params.to).unwrap_or(false))
     {
         maybe_report_identical_files();
         return Outcome::Identical;
@@ -114,22 +125,35 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             vec![]
         }
     };
-    let to_content = match read_file_contents(&params.to) {
-        Ok(to_content) => to_content,
-        Err(e)
-            if e.kind() == io::ErrorKind::NotFound && params.missing_file == MissingFile::Empty =>
-        {
-            to_missing = true;
-            vec![]
-        }
-        Err(e) => {
-            report_failure_to_read_input_file(&params.executable, &params.to, &e);
-            io_error = true;
-            vec![]
+    let to_content = if stdin_twice {
+        // standard input can only be read once
+        from_content.clone()
+    } else {
+        match read_file_contents(&params.to) {
+            Ok(to_content) => to_content,
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && params.missing_file == MissingFile::Empty =>
+            {
+                to_missing = true;
+                vec![]
+            }
+            Err(e) => {
+                report_failure_to_read_input_file(&params.executable, &params.to, &e);
+                io_error = true;
+                vec![]
+            }
         }
     };
     if io_error {
         return Outcome::Trouble;
+    }
+
+    // identical contents need no diff, unless side by side or ifdef output
+    // shows their lines or an ed script warns about a missing newline
+    if from_content == to_content && !prints_identical_lines && params.format != Format::Ed {
+        maybe_report_identical_files();
+        return Outcome::Identical;
     }
 
     if !params.text && (is_binary(&from_content) || is_binary(&to_content)) {
@@ -154,12 +178,23 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         ..params.clone()
     };
 
+    let mut ifdef_differs = false;
+    let mut dropped_hunk = false;
     // run diff
     let result: Vec<u8> = match params.format {
-        Format::Normal => normal_diff::diff(&from_content, &to_content, params),
+        Format::Normal => {
+            let (res, dropped) = normal_diff::diff(&from_content, &to_content, params);
+            dropped_hunk = dropped;
+            res
+        }
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
         Format::Context => context_diff::diff(&from_content, &to_content, params),
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
+        Format::Ifdef => {
+            let (res, differs) = ifdef_diff::diff(&from_content, &to_content, params);
+            ifdef_differs = differs;
+            res
+        }
         // Side by side output is streamed, unless a header may have to come
         // first.
         Format::SideBySide => match header {
@@ -167,7 +202,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             Some(header) => {
                 let mut output = Vec::new();
                 let result = side_diff::diff(&from_content, &to_content, &mut output, params);
-                if !result.is_empty() {
+                let differs = !result.is_empty();
+                if differs {
                     output.splice(0..0, header.iter().copied());
                 }
                 if stdout().write_all(&output).is_err() {
@@ -177,10 +213,17 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             }
         },
     };
-    if params.brief && !result.is_empty() {
-        print_files_differ("Files", params);
+    let differs = if params.format == Format::Ifdef {
+        ifdef_differs
+    } else {
+        !result.is_empty()
+    };
+    if params.brief {
+        if differs {
+            print_files_differ("Files", params);
+        }
     } else if params.format != Format::SideBySide {
-        let header = if result.is_empty() {
+        let header = if !differs {
             &[][..]
         } else {
             header.unwrap_or_default()
@@ -223,9 +266,15 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             return Outcome::Trouble;
         }
     }
-    if result.is_empty() {
-        maybe_report_identical_files();
-        Outcome::Identical
+    if !differs {
+        if dropped_hunk {
+            // Every hunk was dropped by --ignore-matching-lines, but the
+            // files still differ, so report differences (exit status 1).
+            Outcome::Different
+        } else {
+            maybe_report_identical_files();
+            Outcome::Identical
+        }
     } else {
         Outcome::Different
     }

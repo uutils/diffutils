@@ -22,6 +22,7 @@ pub enum Format {
     Context,
     Ed,
     SideBySide,
+    Ifdef,
 }
 
 /// How to handle an operand that does not exist (`-N` and
@@ -60,10 +61,12 @@ pub struct Params {
     /// Basic regular expressions matching the lines shown after hunk
     /// headers (`-F` and `-p`).
     pub function_line_patterns: Vec<Bre>,
+    pub ignore_matching_lines: Vec<Bre>,
     pub recursive: bool,
     /// The name from which to start comparing the top-level directories
     /// (`-S`).
     pub starting_file: Option<OsString>,
+    pub ignore_case: bool,
     pub ignore_file_name_case: bool,
     pub no_dereference: bool,
     /// Set when `from` did not exist and was compared as an empty file.
@@ -72,6 +75,7 @@ pub struct Params {
     pub to_missing: bool,
     pub from_label: Option<OsString>,
     pub to_label: Option<OsString>,
+    pub ifdef_name: Option<OsString>,
 }
 
 impl Params {
@@ -109,14 +113,17 @@ impl Default for Params {
             palette: None,
             presume_output_tty: false,
             function_line_patterns: Vec::new(),
+            ignore_matching_lines: Vec::new(),
             recursive: false,
             starting_file: None,
+            ignore_case: false,
             ignore_file_name_case: false,
             no_dereference: false,
             from_missing: false,
             to_missing: false,
             from_label: None,
             to_label: None,
+            ifdef_name: None,
         }
     }
 }
@@ -156,19 +163,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         // the from-file in headers and messages, the second the to-file.
         // The label may be any bytes, so match on those, not on a str.
         let bytes = param.as_encoded_bytes();
-        let label = if bytes == b"-L" || bytes == b"--label" {
-            Some(opts.next().map(|(_, label)| label).ok_or_else(|| {
-                format!("option '{}' requires an argument", param.to_string_lossy())
-            })?)
-        } else {
-            bytes
-                .strip_prefix(b"--label=")
-                .or_else(|| bytes.strip_prefix(b"-L"))
-                // SAFETY: the bytes come from an OsStr and are split right
-                // after an ASCII prefix.
-                .map(|rest| unsafe { OsStr::from_encoded_bytes_unchecked(rest) }.to_os_string())
-        };
-        if let Some(label) = label {
+        if let Some(label) = option_os_value(bytes, &param, &mut opts, b"-L", b"--label")? {
             if params.from_label.is_none() {
                 params.from_label = Some(label);
             } else if params.to_label.is_none() {
@@ -176,6 +171,15 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             } else {
                 return Err("too many file label options".to_string());
             }
+            continue;
+        }
+        // -D NAME, -DNAME, --ifdef NAME or --ifdef=NAME
+        if let Some(name) = option_os_value(bytes, &param, &mut opts, b"-D", b"--ifdef")? {
+            if format.is_some() && format != Some(Format::Ifdef) {
+                return Err("Conflicting output style options".to_string());
+            }
+            format = Some(Format::Ifdef);
+            params.ifdef_name = Some(name);
             continue;
         }
         let next_param = opts.peek().map(|(_, next_param)| next_param);
@@ -241,16 +245,35 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "-p" || param == "--show-c-function" {
             show_c_function = true;
-            push_function_line_pattern(&mut params, C_FUNCTION_PATTERN)?;
+            push_pattern(&mut params.function_line_patterns, C_FUNCTION_PATTERN)?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-F"), "--show-function-line") {
             let pattern = argument_value(argument, &param, &mut opts)?;
-            push_function_line_pattern(&mut params, &pattern.to_string_lossy())?;
+            push_pattern(
+                &mut params.function_line_patterns,
+                &pattern.to_string_lossy(),
+            )?;
+            continue;
+        }
+        if let Some(argument) = option_argument(&param, Some("-I"), "--ignore-matching-lines") {
+            let pattern = argument_value(argument, &param, &mut opts)?;
+            push_pattern(
+                &mut params.ignore_matching_lines,
+                &pattern.to_string_lossy(),
+            )?;
             continue;
         }
         if param == "--no-dereference" {
             params.no_dereference = true;
+            continue;
+        }
+        if param == "-i" || param == "--ignore-case" {
+            params.ignore_case = true;
+            continue;
+        }
+        if param == "--no-ignore-case" {
+            params.ignore_case = false;
             continue;
         }
         if param == "--ignore-file-name-case" {
@@ -456,6 +479,32 @@ fn directory_entry(dir: &Path, name: &OsStr, params: &Params) -> OsString {
     name.to_os_string()
 }
 
+/// Parses `-X VALUE`, `-XVALUE`, `--long VALUE` or `--long=VALUE`.
+/// The value is kept as an `OsString` so a non-UTF-8 name is not mangled.
+fn option_os_value(
+    bytes: &[u8],
+    param: &OsStr,
+    opts: &mut impl Iterator<Item = (usize, OsString)>,
+    short: &[u8],
+    long: &[u8],
+) -> Result<Option<OsString>, String> {
+    if bytes == short || bytes == long {
+        return Ok(Some(opts.next().map(|(_, value)| value).ok_or_else(
+            || format!("option '{}' requires an argument", param.to_string_lossy()),
+        )?));
+    }
+
+    let attached = bytes
+        .strip_prefix(long)
+        .and_then(|rest| rest.strip_prefix(b"="))
+        .or_else(|| bytes.strip_prefix(short));
+    Ok(attached.map(|rest| {
+        // SAFETY: the bytes come from an OsStr and are split right
+        // after an ASCII prefix.
+        unsafe { OsStr::from_encoded_bytes_unchecked(rest) }.to_os_string()
+    }))
+}
+
 /// How the argument of an option is given.
 enum OptionArgument<'a> {
     /// In the same command line argument, as in `-Fx` or `--show-function-line=x`.
@@ -502,10 +551,10 @@ fn argument_value(
     }
 }
 
-/// Validates and records a `-F` pattern.
-fn push_function_line_pattern(params: &mut Params, pattern: &str) -> Result<(), String> {
+/// Validates and records a regular-expression pattern (`-p`, `-F` or `-I`).
+fn push_pattern(patterns: &mut Vec<Bre>, pattern: &str) -> Result<(), String> {
     let bre = Bre::new(pattern).map_err(|error| format!("'{pattern}': {error}"))?;
-    params.function_line_patterns.push(bre);
+    patterns.push(bre);
     Ok(())
 }
 
@@ -890,6 +939,15 @@ mod tests {
         assert_eq!(params.to_label, Some(bytes(b"\xfenew")));
         assert_eq!(params.from, os("foo"));
         assert_eq!(params.to, os("bar"));
+
+        let params = parse_params(
+            [os("diff"), bytes(b"-D\xffmacro"), os("foo"), os("bar")]
+                .iter()
+                .cloned()
+                .peekable(),
+        )
+        .unwrap();
+        assert_eq!(params.ifdef_name, Some(bytes(b"\xffmacro")));
     }
 
     #[rstest]
@@ -949,6 +1007,23 @@ mod tests {
             expected.iter().copied().map(os).collect::<Vec<_>>()
         );
     }
+    #[test]
+    fn ignore_case() {
+        for (args, expected) in [
+            (&[][..], false),
+            (&["-i"], true),
+            (&["--ignore-case"], true),
+            (&["--no-ignore-case"], false),
+            (&["-i", "--no-ignore-case"], false),
+            (&["--no-ignore-case", "-i"], true),
+        ] {
+            let args = std::iter::once("diff")
+                .chain(args.iter().copied())
+                .chain(["foo", "bar"]);
+            let params = parse_params(args.map(os).peekable()).unwrap();
+            assert_eq!(params.ignore_case, expected);
+        }
+    }
 
     #[rstest]
     #[case::short_separate(&["-S", "mid"])]
@@ -960,6 +1035,57 @@ mod tests {
         let params = parse(&args).unwrap();
         assert_eq!(params.starting_file, Some(os("mid")));
         assert_eq!(params.from, os("foo"));
+    }
+
+    #[test]
+    fn ignore_matching_lines() {
+        let patterns = |patterns: &[&str]| -> Vec<Bre> {
+            patterns
+                .iter()
+                .map(|pattern| Bre::new(pattern).unwrap())
+                .collect()
+        };
+        let parse = |args: &[&str]| {
+            let args = std::iter::once("diff")
+                .chain(args.iter().copied())
+                .chain(["foo", "bar"]);
+            parse_params(args.map(os).peekable())
+        };
+
+        assert_eq!(
+            parse(&["-I", "3"]).unwrap().ignore_matching_lines,
+            patterns(&["3"])
+        );
+        assert_eq!(
+            parse(&["-I3"]).unwrap().ignore_matching_lines,
+            patterns(&["3"])
+        );
+        assert_eq!(
+            parse(&["--ignore-matching-lines", "3"])
+                .unwrap()
+                .ignore_matching_lines,
+            patterns(&["3"])
+        );
+        assert_eq!(
+            parse(&["--ignore-matching-lines=3"])
+                .unwrap()
+                .ignore_matching_lines,
+            patterns(&["3"])
+        );
+
+        // Repeatable.
+        assert_eq!(
+            parse(&["-Ix", "-I", "y", "--ignore-matching-lines=z"])
+                .unwrap()
+                .ignore_matching_lines,
+            patterns(&["x", "y", "z"])
+        );
+
+        // Invalid BRE is a usage error.
+        assert_eq!(
+            parse(&["-Ix", "-I\\"]),
+            Err("'\\': Trailing backslash".to_string())
+        );
     }
 
     // The last of --ignore-file-name-case and --no-ignore-file-name-case
