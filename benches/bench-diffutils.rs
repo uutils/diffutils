@@ -314,15 +314,10 @@ mod prepare {
         let file_to = File::create(to_name)?;
         // for int division, lines will be smaller than requested bytes
         let n_lines = bytes / LINE_LENGTH as u64;
-        let change_every_n_lines = if num_differences == 0 {
-            0
-        } else {
-            let c = n_lines / num_differences;
-            if c == 0 {
-                1
-            } else {
-                c
-            }
+        let change_every_n_lines = match n_lines.checked_div(num_differences) {
+            None => 0,
+            Some(0) => 1,
+            Some(c) => c,
         };
         // Use a larger 128KB buffer for massive files
         let mut writer_from = BufWriter::with_capacity(128 * 1024, file_from);
