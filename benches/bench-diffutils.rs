@@ -40,7 +40,7 @@ mod diffutils_cmp {
         bencher
             // .with_inputs(|| prepare::cmp_params_identical_testfiles(lines))
             .with_inputs(|| params.clone())
-            .bench_refs(|params| black_box(cmp::cmp(&params).unwrap()));
+            .bench_refs(|params| black_box(cmp::cmp(params).unwrap()));
     }
 
     // bench the actual compare; cmp exits on first difference
@@ -54,7 +54,7 @@ mod diffutils_cmp {
         bencher
             // .with_inputs(|| prepare::cmp_params_identical_testfiles(lines))
             .with_inputs(|| params.clone())
-            .bench_refs(|params| black_box(cmp::cmp(&params).unwrap()));
+            .bench_refs(|params| black_box(cmp::cmp(params).unwrap()));
     }
 
     // bench original GNU cmp
@@ -160,7 +160,7 @@ mod parser {
     #[divan::bench]
     fn cmp_parser(bencher: Bencher) {
         let cmd = "cmd file_1.txt file_2.txt -bl n10M --ignore-initial=100KiB:1MiB";
-        let args = str_to_options(&cmd).into_iter().peekable();
+        let args = str_to_options(cmd).into_iter().peekable();
         bencher
             .with_inputs(|| args.clone())
             .bench_values(|data| black_box(cmp::parse_params(data)));
@@ -178,7 +178,7 @@ mod parser {
     #[divan::bench]
     fn diff_parser(bencher: Bencher) {
         let cmd = "diff file_1.txt file_2.txt -s --brief --expand-tabs --width=100";
-        let args = str_to_options(&cmd).into_iter().peekable();
+        let args = str_to_options(cmd).into_iter().peekable();
         bencher
             .with_inputs(|| args.clone())
             .bench_values(|data| black_box(params::parse_params(data)));

@@ -604,8 +604,8 @@ fn compare_directories() {
     let left = "left";
     let right = "right";
     for dir in [left, right] {
-        at.mkdir_all(&format!("{dir}/nested/inner"));
-        at.write(&format!("{dir}/equal"), "same\n");
+        at.mkdir_all(format!("{dir}/nested/inner"));
+        at.write(format!("{dir}/equal"), "same\n");
     }
     at.write("left/changed", "old\n");
     at.write("right/changed", "new\n");
@@ -682,10 +682,10 @@ fn compare_directories() {
 fn compare_directories_special_entries() {
     let (at, ts) = at_and_ts!();
     for dir in ["one", "two"] {
-        at.mkdir_all(&format!("{dir}/tools/bin"));
+        at.mkdir_all(format!("{dir}/tools/bin"));
         // Links to the same directory are not compared.
-        at.relative_symlink_dir("..", &format!("{dir}/parent"));
-        at.mkfifo(&format!("{dir}/queue"));
+        at.relative_symlink_dir("..", format!("{dir}/parent"));
+        at.mkfifo(format!("{dir}/queue"));
     }
     at.write("one/tools/bin/run", "go\n");
     std::fs::remove_dir_all(at.plus("two/tools")).unwrap();
@@ -763,10 +763,10 @@ fn directory_name_matching() {
     at.mkdir_all("left/lib");
     at.mkdir_all("right/lib");
     for name in ["Readme", "notes", "lib/early"] {
-        at.write(&format!("{left}/{name}"), "v1\n");
+        at.write(format!("{left}/{name}"), "v1\n");
     }
     for name in ["readme", "Notes", "Todo", "lib/EARLY"] {
-        at.write(&format!("{right}/{name}"), "v1\n");
+        at.write(format!("{right}/{name}"), "v1\n");
     }
     // Names differing only by case can only coexist on case-sensitive file
     // systems; there, they pair in byte order.
@@ -1259,7 +1259,7 @@ fn quoted_file_names() {
     // in the other headers.
     for (side, content) in [("one", "a\n"), ("two", "b\n")] {
         at.mkdir(side);
-        at.write(&format!("{side}/my file"), content);
+        at.write(format!("{side}/my file"), content);
     }
     ts.ucmd()
         .args(&["-r", "-F", "my func", "one", "two"])
