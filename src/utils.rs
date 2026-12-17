@@ -503,7 +503,7 @@ pub mod testcmds {
             let output = Command::new(myself.cmd)
                 .arg("--version")
                 .output()
-                .expect(format!("`{} --version` failed", myself.cmd).as_str());
+                .unwrap_or_else(|e| panic!("`{} --version` failed: {e:?}", myself.cmd));
             // Non-GNU versions have subtle differences. When some newlines are missing in some test
             // patches, the macOS version can even stall the whole test run.
             assert!(output.stdout.starts_with(b"GNU patch"));
