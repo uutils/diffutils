@@ -336,7 +336,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alef"))
                                     .stdin(File::open(format!("{target}/ab.diff")).unwrap())
@@ -428,7 +428,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .arg("--normal")
                                         .arg(format!("{target}/alefn"))
@@ -502,7 +502,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alef_"))
                                     .stdin(File::open(format!("{target}/ab_.diff")).unwrap())
@@ -580,7 +580,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alefr"))
                                     .stdin(File::open(format!("{target}/abr.diff")).unwrap())
