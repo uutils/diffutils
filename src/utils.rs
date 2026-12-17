@@ -471,7 +471,7 @@ pub mod testcmds {
         fn try_catch_validate(cmd: &CmdFactory) -> Result<(), String> {
             // Note catch_unwind() does _not_ hide error messages, stack traces, etc.
             catch_unwind(|| {
-                let _ = (cmd.validate)(cmd);
+                (cmd.validate)(cmd);
             })
             .map_err(find_panic_message)
         }
