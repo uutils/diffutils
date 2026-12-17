@@ -486,7 +486,7 @@ pub mod testcmds {
         } else {
             format!(
                 "Unusual panic payload type {:?}, look for the first thread/test that failed",
-                payload.type_id(),
+                (*payload).type_id(),
             )
         }
     }
