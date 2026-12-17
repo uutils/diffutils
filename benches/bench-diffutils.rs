@@ -10,7 +10,7 @@
 //! File generation up to 1 GB is really fast, Benchmarking above 100 MB takes very long.
 
 /// Generate test files with these sizes in KB.
-const FILE_SIZE_KILO_BYTES: [u64; 4] = [100, 1 * MB, 10 * MB, 25 * MB];
+const FILE_SIZE_KILO_BYTES: [u64; 4] = [100, MB, 10 * MB, 25 * MB];
 // const FILE_SIZE_KILO_BYTES: [u64; 3] = [100, 1 * MB, 5 * MB];
 // Empty String to use TempDir (files will be removed after test) or specify dir to keep generated files
 const TEMP_DIR: &str = "";
