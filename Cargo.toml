@@ -65,3 +65,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(codspeed)'] }
 # Rules adopted from the Google Rust style guide:
 # https://google.github.io/styleguide/rustguide.html
 undocumented_unsafe_blocks = "warn" # every unsafe block needs a `// SAFETY:` comment
+string_add = "warn"                 # build strings with format!/write!, not `+`
