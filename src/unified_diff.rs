@@ -519,7 +519,7 @@ mod tests {
                                 use crate::utils::testcmds::PATCH_CMD;
 
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/ab.diff")).unwrap())
                                     .output()
@@ -620,7 +620,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .stdin(File::open(format!("{target}/abn.diff")).unwrap())
                                         .output()
@@ -717,7 +717,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .stdin(File::open(format!("{target}/ab_.diff")).unwrap())
                                         .output()
@@ -799,7 +799,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/abx.diff")).unwrap())
                                     .output()
@@ -886,7 +886,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/abr.diff")).unwrap())
                                     .output()

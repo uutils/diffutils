@@ -458,7 +458,7 @@ pub mod testcmds {
     }
 
     impl CmdFactory {
-        pub fn new(&self) -> Command {
+        pub fn command(&self) -> Command {
             match &*self.validated_once {
                 Ok(()) => Command::new(self.cmd),
                 Err(errmsg) => panic!(
