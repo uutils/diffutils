@@ -269,7 +269,7 @@ mod prepare {
         let s: Vec<OsString> = opt
             .split(" ")
             .filter(|s| !s.is_empty())
-            .map(|s| OsString::from(s))
+            .map(OsString::from)
             .collect();
 
         s
