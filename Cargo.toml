@@ -60,3 +60,8 @@ feat_bench_not_diff = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(codspeed)'] }
+
+[lints.clippy]
+# Rules adopted from the Google Rust style guide:
+# https://google.github.io/styleguide/rustguide.html
+undocumented_unsafe_blocks = "warn" # every unsafe block needs a `// SAFETY:` comment
