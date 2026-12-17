@@ -357,7 +357,7 @@ mod prepare {
         }
 
         // create last line
-        let missing = (bytes - n_lines as u64 * LINE_LENGTH as u64) as usize;
+        let missing = (bytes - n_lines * LINE_LENGTH as u64) as usize;
         if missing > 0 {
             for word_idx in 0..10 {
                 let start = word_idx * 6; // Each word + space block is 6 bytes
