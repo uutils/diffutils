@@ -502,7 +502,7 @@ mod tests {
                                 let _ = fb;
                                 println!(
                                     "diff: {:?}",
-                                    String::from_utf8(diff.clone())
+                                    String::from_utf8(diff)
                                         .unwrap_or_else(|_| String::from("[Invalid UTF-8]"))
                                 );
                                 println!(
