@@ -268,7 +268,6 @@ mod prepare {
     pub fn str_to_options(opt: &str) -> Vec<OsString> {
         let s: Vec<OsString> = opt
             .split(" ")
-            .into_iter()
             .filter(|s| !s.is_empty())
             .map(|s| OsString::from(s))
             .collect();
