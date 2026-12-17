@@ -3,5 +3,5 @@
 // For the full copyright and license information, please view the LICENSE-*
 // files that was distributed with this source code.
 
+pub(crate) mod align;
 pub(crate) mod myers;
-pub(crate) mod shift;

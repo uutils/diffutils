@@ -58,7 +58,7 @@ where
     });
 
     let shifted =
-        algorithm::shift::shift_boundaries(&old_tokens, &new_tokens, script.hunks(), |x, y| x == y);
+        algorithm::align::align_hunks(&old_tokens, &new_tokens, script.hunks(), |x, y| x == y);
 
     let mut final_hunks = Vec::with_capacity(shifted.hunks().len());
     for hunk in shifted.into_hunks() {
@@ -101,12 +101,15 @@ mod tests {
 
     #[test]
     fn test_diff_lines_boundary_shifting() {
-        let old = ["x", "a", "a", "a", "y"];
-        let new = ["x", "a", "a", "y"];
+        let old = ["a", "b", "a"];
+        let new = ["b", "a", "a", "b"];
         let diff = diff_lines(&old, &new);
 
-        assert_eq!(diff.hunks().len(), 1);
-        assert_eq!(diff.hunks()[0].old_range(), 3..4);
+        assert_eq!(diff.hunks().len(), 2);
+        assert_eq!(diff.hunks()[0].old_range(), 0..1);
+        assert_eq!(diff.hunks()[0].new_range(), 0..0);
+        assert_eq!(diff.hunks()[1].old_range(), 3..3);
+        assert_eq!(diff.hunks()[1].new_range(), 2..4);
     }
 
     #[test]
