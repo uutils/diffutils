@@ -102,7 +102,7 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
                 let (line1, line2) = (line1.raw, line2.raw);
                 let exp_missing_nl = line_number_expected > expected_lines_count;
                 let act_missing_nl = line_number_actual > actual_lines_count;
-                if exp_missing_nl != act_missing_nl {
+                if exp_missing_nl != act_missing_nl && !params.newline_at_eof_is_white_space() {
                     current_expected.push(line1);
                     current_actual.push(line2);
                 } else {
