@@ -425,14 +425,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
     let mut from_path: PathBuf = PathBuf::from(&params.from);
     let mut to_path: PathBuf = PathBuf::from(&params.to);
 
-    // Symbolic links that are not followed are compared like files.
+    // Anything that exists and is not a directory, such as a device or a
+    // FIFO, is compared like a file, and so are symbolic links that are not
+    // followed.
     let is_file = |path: &Path| {
-        if params.no_dereference {
+        let metadata = if params.no_dereference {
             path.symlink_metadata()
-                .is_ok_and(|metadata| !metadata.is_dir())
         } else {
-            path.is_file()
-        }
+            path.metadata()
+        };
+        metadata.is_ok_and(|metadata| !metadata.is_dir())
     };
     if from_path.is_dir() && is_file(&to_path) {
         let name = directory_entry(&from_path, to_path.file_name().unwrap(), &params);
