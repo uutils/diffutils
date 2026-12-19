@@ -22,6 +22,7 @@ mod ifdef_diff;
 mod macros;
 mod normal_diff;
 mod params;
+mod ses;
 mod side_diff;
 mod unified_diff;
 mod utils;
