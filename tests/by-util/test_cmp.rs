@@ -267,6 +267,55 @@ fn cmp_skip_uses_larger_of_option_and_positional(#[case] args: &[&str], #[case] 
         .stdout_only(expected);
 }
 
+// Sizes use C integer prefixes, like GNU cmp: 010 is octal 8, 0x8 is hex 8.
+// The files differ only at byte 9, so skipping 8 bytes still finds it.
+#[rstest]
+#[case::skip_octal(&["-i", "010", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_hex(&["-i", "0x8", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_hex_upper(&["--ignore-initial=0X8", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_binary(&["-i", "0b111", "a", "b"], 1, "a b differ: char 2, line 1\n")]
+#[case::skip_plus_octal(&["-i", "+010", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_leading_space(&["-i", " 010", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_pair_octal(&["-i", "010:010", "a", "b"], 1, "a b differ: char 1, line 1\n")]
+#[case::skip_octal_kibi(&["-i", "010K", "a", "b"], 0, "")]
+#[case::skip_hex_kibi(&["-i", "0x8K", "a", "b"], 0, "")]
+#[case::positional_octal(&["a", "b", "010", "010"], 1, "a b differ: char 1, line 1\n")]
+#[case::positional_hex(&["a", "b", "0x9", "0x9"], 0, "")]
+#[case::max_bytes_octal(&["-n", "010", "a", "b"], 0, "")]
+#[case::max_bytes_hex(&["--bytes=0x9", "a", "b"], 1, "a b differ: char 9, line 1\n")]
+fn cmp_prefixed_sizes(#[case] args: &[&str], #[case] code: i32, #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "0123456789abcdef\n");
+    at.write("b", "01234567X9abcdef\n");
+
+    ts.ucmd()
+        .args(args)
+        .run()
+        .code_is(code)
+        .stdout_only(expected);
+}
+
+#[rstest]
+#[case::invalid_octal(&["-i", "08"], "cmp: invalid --ignore-initial value '08'")]
+#[case::invalid_octal_9(&["--ignore-initial=09"], "cmp: invalid --ignore-initial value '09'")]
+#[case::bare_hex(&["-i", "0x"], "cmp: invalid --ignore-initial value '0x'")]
+#[case::bare_binary(&["-i", "0b"], "cmp: invalid --ignore-initial value '0b'")]
+#[case::invalid_pair(&["-i", "0:08"], "cmp: invalid --ignore-initial value '0:08'")]
+#[case::invalid_max_bytes(&["-n", "08"], "cmp: invalid --bytes value '08'")]
+#[case::negative(&["-i", "-1"], "cmp: invalid --ignore-initial value '-1'")]
+fn cmp_invalid_prefixed_sizes(#[case] options: &[&str], #[case] error: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "0123456789abcdef\n");
+    at.write("b", "01234567X9abcdef\n");
+
+    ts.ucmd()
+        .args(options)
+        .args(&["a", "b"])
+        .fails_with_code(2)
+        .stderr_contains(error)
+        .no_stdout();
+}
+
 #[test]
 fn cmp_skip_suffix_parsing() {
     let (at, ts) = at_and_ts!();
