@@ -229,7 +229,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                 "auto" => ColorWhen::Auto,
                 "always" => ColorWhen::Always,
                 "never" => ColorWhen::Never,
-                _ => return Err(format!("invalid color '{when}'")),
+                _ => {
+                    let message = format!("invalid color '{when}'");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
@@ -348,7 +351,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             let width_str = width_value.to_string_lossy();
             params.width = match width_str.parse::<usize>() {
                 Ok(num) if num > 0 => num,
-                _ => return Err(format!("invalid width «{width_str}»")),
+                _ => {
+                    let message = format!("invalid width «{width_str}»");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
@@ -357,7 +363,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             let tabsize_str = tabsize_value.to_string_lossy();
             params.tabsize = match tabsize_str.parse::<usize>() {
                 Ok(num) if num > 0 && num <= MAX_TABSIZE => num,
-                _ => return Err(format!("invalid tabsize «{tabsize_str}»")),
+                _ => {
+                    let message = format!("invalid tabsize «{tabsize_str}»");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
@@ -865,12 +874,30 @@ mod tests {
     #[case::tabsize_no_argument(&["foo", "bar", "--tabsize"], "option '--tabsize' requires an argument")]
     #[case::width_short_no_argument(&["foo", "bar", "-W"], "option '-W' requires an argument")]
     #[case::width_long_no_argument(&["foo", "bar", "--width"], "option '--width' requires an argument")]
-    #[case::width_short_separate_zero(&["foo", "bar", "-W", "0"], "invalid width «0»")]
-    #[case::width_short_attached_zero(&["foo", "bar", "-W0"], "invalid width «0»")]
-    #[case::width_long_equals_zero(&["foo", "bar", "--width=0"], "invalid width «0»")]
-    #[case::width_long_separate_zero(&["foo", "bar", "--width", "0"], "invalid width «0»")]
-    #[case::width_short_not_a_number(&["foo", "bar", "-W", "abc"], "invalid width «abc»")]
-    #[case::width_long_not_a_number(&["foo", "bar", "--width=abc"], "invalid width «abc»")]
+    #[case::width_short_separate_zero(
+        &["foo", "bar", "-W", "0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_attached_zero(
+        &["foo", "bar", "-W0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_equals_zero(
+        &["foo", "bar", "--width=0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_separate_zero(
+        &["foo", "bar", "--width", "0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_not_a_number(
+        &["foo", "bar", "-W", "abc"],
+        "diff: invalid width «abc»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_not_a_number(
+        &["foo", "bar", "--width=abc"],
+        "diff: invalid width «abc»\ndiff: Try 'diff --help' for more information.",
+    )]
     #[case::too_many_labels(
         &["--label=a", "-L", "b", "-Lc", "foo", "bar"],
         "too many file label options",
@@ -903,6 +930,14 @@ mod tests {
         &["-u", "-e", "foo", "bar"],
         "diff: conflicting output style options\ndiff: Try 'diff --help' for more information.",
     )]
+    #[case::invalid_color(
+        &["--color=sometimes", "foo", "bar"],
+        "diff: invalid color 'sometimes'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::invalid_tabsize(
+        &["--tabsize", "x", "foo", "bar"],
+        "diff: invalid tabsize «x»\ndiff: Try 'diff --help' for more information.",
+    )]
     #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
         assert_eq!(parse(args), Err(expected.to_string()));
@@ -913,7 +948,9 @@ mod tests {
     #[case::usize_max(usize::MAX)]
     fn tabsize_too_large(#[case] tabsize: usize) {
         assert_eq!(
-            Err(format!("invalid tabsize «{tabsize}»")),
+            Err(format!(
+                "diff: invalid tabsize «{tabsize}»\ndiff: Try 'diff --help' for more information."
+            )),
             parse(&[&format!("--tabsize={tabsize}"), "foo", "bar"])
         );
     }
