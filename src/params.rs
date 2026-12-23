@@ -133,6 +133,11 @@ fn usage_error(executable: &OsStr, message: &str) -> String {
     format!("{exe}: {message}\n{exe}: Try '{exe} --help' for more information.")
 }
 
+fn missing_argument(executable: &OsStr, param: &OsStr) -> String {
+    let message = format!("option '{}' requires an argument", param.to_string_lossy());
+    usage_error(executable, &message)
+}
+
 fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
     let message = format!("extra operand '{}'", param.to_string_lossy());
     usage_error(executable, &message)
@@ -165,7 +170,14 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         // the from-file in headers and messages, the second the to-file.
         // The label may be any bytes, so match on those, not on a str.
         let bytes = param.as_encoded_bytes();
-        if let Some(label) = option_os_value(bytes, &param, &mut opts, b"-L", b"--label")? {
+        if let Some(label) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-L",
+            b"--label",
+        )? {
             if params.from_label.is_none() {
                 params.from_label = Some(label);
             } else if params.to_label.is_none() {
@@ -176,7 +188,14 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         // -D NAME, -DNAME, --ifdef NAME or --ifdef=NAME
-        if let Some(name) = option_os_value(bytes, &param, &mut opts, b"-D", b"--ifdef")? {
+        if let Some(name) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-D",
+            b"--ifdef",
+        )? {
             if format.is_some() && format != Some(Format::Ifdef) {
                 return Err(usage_error(
                     &params.executable,
@@ -238,7 +257,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "--palette" {
             let Some((_, palette)) = opts.next() else {
-                return Err("option '--palette' requires an argument".to_string());
+                return Err(missing_argument(&params.executable, &param));
             };
             params.palette = Some(palette.to_string_lossy().into_owned());
             continue;
@@ -257,7 +276,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-F"), "--show-function-line") {
-            let pattern = argument_value(argument, &param, &mut opts)?;
+            let pattern = argument_value(argument, &param, &params.executable, &mut opts)?;
             push_pattern(
                 &mut params.function_line_patterns,
                 &pattern.to_string_lossy(),
@@ -265,7 +284,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-I"), "--ignore-matching-lines") {
-            let pattern = argument_value(argument, &param, &mut opts)?;
+            let pattern = argument_value(argument, &param, &params.executable, &mut opts)?;
             push_pattern(
                 &mut params.ignore_matching_lines,
                 &pattern.to_string_lossy(),
@@ -293,7 +312,12 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-S"), "--starting-file") {
-            params.starting_file = Some(argument_value(argument, &param, &mut opts)?);
+            params.starting_file = Some(argument_value(
+                argument,
+                &param,
+                &params.executable,
+                &mut opts,
+            )?);
             continue;
         }
         if param == "-r" || param == "--recursive" {
@@ -347,7 +371,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-W"), "--width") {
-            let width_value = argument_value(argument, &param, &mut opts)?;
+            let width_value = argument_value(argument, &param, &params.executable, &mut opts)?;
             let width_str = width_value.to_string_lossy();
             params.width = match width_str.parse::<usize>() {
                 Ok(num) if num > 0 => num,
@@ -359,7 +383,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, None, "--tabsize") {
-            let tabsize_value = argument_value(argument, &param, &mut opts)?;
+            let tabsize_value = argument_value(argument, &param, &params.executable, &mut opts)?;
             let tabsize_str = tabsize_value.to_string_lossy();
             params.tabsize = match tabsize_str.parse::<usize>() {
                 Ok(num) if num > 0 && num <= MAX_TABSIZE => num,
@@ -508,14 +532,17 @@ fn directory_entry(dir: &Path, name: &OsStr, params: &Params) -> OsString {
 fn option_os_value(
     bytes: &[u8],
     param: &OsStr,
+    executable: &OsStr,
     opts: &mut impl Iterator<Item = (usize, OsString)>,
     short: &[u8],
     long: &[u8],
 ) -> Result<Option<OsString>, String> {
     if bytes == short || bytes == long {
-        return Ok(Some(opts.next().map(|(_, value)| value).ok_or_else(
-            || format!("option '{}' requires an argument", param.to_string_lossy()),
-        )?));
+        return Ok(Some(
+            opts.next()
+                .map(|(_, value)| value)
+                .ok_or_else(|| missing_argument(executable, param))?,
+        ));
     }
 
     let attached = bytes
@@ -564,6 +591,7 @@ fn option_argument<'a>(
 fn argument_value(
     argument: OptionArgument,
     param: &OsStr,
+    executable: &OsStr,
     opts: &mut impl Iterator<Item = (usize, OsString)>,
 ) -> Result<OsString, String> {
     match argument {
@@ -571,7 +599,7 @@ fn argument_value(
         OptionArgument::Separate => opts
             .next()
             .map(|(_, value)| value)
-            .ok_or_else(|| format!("option '{}' requires an argument", param.to_string_lossy())),
+            .ok_or_else(|| missing_argument(executable, param)),
     }
 }
 
@@ -871,9 +899,18 @@ mod tests {
     }
 
     #[rstest]
-    #[case::tabsize_no_argument(&["foo", "bar", "--tabsize"], "option '--tabsize' requires an argument")]
-    #[case::width_short_no_argument(&["foo", "bar", "-W"], "option '-W' requires an argument")]
-    #[case::width_long_no_argument(&["foo", "bar", "--width"], "option '--width' requires an argument")]
+    #[case::tabsize_no_argument(
+        &["foo", "bar", "--tabsize"],
+        "diff: option '--tabsize' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_no_argument(
+        &["foo", "bar", "-W"],
+        "diff: option '-W' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_no_argument(
+        &["foo", "bar", "--width"],
+        "diff: option '--width' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
     #[case::width_short_separate_zero(
         &["foo", "bar", "-W", "0"],
         "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
@@ -937,6 +974,10 @@ mod tests {
     #[case::invalid_tabsize(
         &["--tabsize", "x", "foo", "bar"],
         "diff: invalid tabsize «x»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::palette_no_argument(
+        &["foo", "bar", "--palette"],
+        "diff: option '--palette' requires an argument\ndiff: Try 'diff --help' for more information.",
     )]
     #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
