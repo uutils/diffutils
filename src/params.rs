@@ -364,7 +364,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                     continue;
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(usage_error(&params.executable, &error)),
         }
         match match_unified_diff_params(&param, next_param, format) {
             Ok(DiffStyleMatch {
@@ -381,7 +381,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                     continue;
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(usage_error(&params.executable, &error)),
         }
         if param.to_string_lossy().starts_with('-') {
             let message = format!("unrecognized option '{}'", param.to_string_lossy());
@@ -882,6 +882,10 @@ mod tests {
     #[case::unrecognized_option(
         &["--bogus", "foo", "bar"],
         "diff: unrecognized option '--bogus'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::invalid_context_length(
+        &["-C", "x", "foo", "bar"],
+        "diff: invalid context length 'x'\ndiff: Try 'diff --help' for more information.",
     )]
     #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
