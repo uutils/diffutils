@@ -128,12 +128,14 @@ impl Default for Params {
     }
 }
 
-fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
+fn usage_error(executable: &OsStr, message: &str) -> String {
     let exe = executable.to_string_lossy();
-    format!(
-        "{exe}: extra operand '{}'\n{exe}: Try '{exe} --help' for more information.",
-        param.to_string_lossy()
-    )
+    format!("{exe}: {message}\n{exe}: Try '{exe} --help' for more information.")
+}
+
+fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
+    let message = format!("extra operand '{}'", param.to_string_lossy());
+    usage_error(executable, &message)
 }
 
 /// Parses the command line, and also returns its arguments other than the
