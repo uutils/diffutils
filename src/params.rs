@@ -384,7 +384,8 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             Err(error) => return Err(error),
         }
         if param.to_string_lossy().starts_with('-') {
-            return Err(format!("unrecognized option '{}'", param.to_string_lossy()));
+            let message = format!("unrecognized option '{}'", param.to_string_lossy());
+            return Err(usage_error(&params.executable, &message));
         }
         operand_positions.push(position);
         if from.is_none() {
@@ -877,6 +878,10 @@ mod tests {
     #[case::extra_operand_around_double_dash(
         &["foo", "--", "bar", "baz"],
         "diff: extra operand 'baz'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::unrecognized_option(
+        &["--bogus", "foo", "bar"],
+        "diff: unrecognized option '--bogus'\ndiff: Try 'diff --help' for more information.",
     )]
     #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
