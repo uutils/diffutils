@@ -1669,7 +1669,7 @@ fn ifdef_diff_conflict_error() {
     ts.ucmd()
         .args(&["-D", "FOO", "-u", "file1", "file2"])
         .fails_with_code(2)
-        .stderr_contains("Conflicting output style options");
+        .stderr_contains("conflicting output style options");
 }
 
 #[test]

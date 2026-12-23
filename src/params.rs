@@ -178,7 +178,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         // -D NAME, -DNAME, --ifdef NAME or --ifdef=NAME
         if let Some(name) = option_os_value(bytes, &param, &mut opts, b"-D", b"--ifdef")? {
             if format.is_some() && format != Some(Format::Ifdef) {
-                return Err("Conflicting output style options".to_string());
+                return Err(usage_error(
+                    &params.executable,
+                    "conflicting output style options",
+                ));
             }
             format = Some(Format::Ifdef);
             params.ifdef_name = Some(name);
@@ -312,21 +315,30 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "--normal" {
             if format.is_some() && format != Some(Format::Normal) {
-                return Err("Conflicting output style options".to_string());
+                return Err(usage_error(
+                    &params.executable,
+                    "conflicting output style options",
+                ));
             }
             format = Some(Format::Normal);
             continue;
         }
         if param == "-e" || param == "--ed" {
             if format.is_some() && format != Some(Format::Ed) {
-                return Err("Conflicting output style options".to_string());
+                return Err(usage_error(
+                    &params.executable,
+                    "conflicting output style options",
+                ));
             }
             format = Some(Format::Ed);
             continue;
         }
         if param == "-y" || param == "--side-by-side" {
             if format.is_some() && format != Some(Format::SideBySide) {
-                return Err("Conflicting output style option".to_string());
+                return Err(usage_error(
+                    &params.executable,
+                    "conflicting output style options",
+                ));
             }
             format = Some(Format::SideBySide);
             continue;
@@ -586,7 +598,7 @@ fn match_context_diff_params(
     let mut next_param_consumed = false;
     if is_match {
         if format.is_some() && format != Some(Format::Context) {
-            return Err("Conflicting output style options".to_string());
+            return Err("conflicting output style options".to_string());
         }
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
@@ -630,7 +642,7 @@ fn match_unified_diff_params(
     let mut next_param_consumed = false;
     if is_match {
         if format.is_some() && format != Some(Format::Unified) {
-            return Err("Conflicting output style options".to_string());
+            return Err("conflicting output style options".to_string());
         }
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
@@ -886,6 +898,10 @@ mod tests {
     #[case::invalid_context_length(
         &["-C", "x", "foo", "bar"],
         "diff: invalid context length 'x'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::conflicting_output_style(
+        &["-u", "-e", "foo", "bar"],
+        "diff: conflicting output style options\ndiff: Try 'diff --help' for more information.",
     )]
     #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
