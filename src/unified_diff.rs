@@ -63,7 +63,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let stop_early = params.brief;
     let mut line_number_expected = 1;
     let mut line_number_actual = 1;
-    let mut context_queue: VecDeque<&[u8]> = VecDeque::with_capacity(context_size);
+    let mut context_queue: VecDeque<&[u8]> = VecDeque::new();
     // Like GNU diff, keep changes in one hunk while at most twice the context
     // size of unchanged lines separates them.
     let max_gap = 2 * context_size;
