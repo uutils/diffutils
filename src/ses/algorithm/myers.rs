@@ -359,7 +359,6 @@ where
         let d_isize = d as isize;
 
         // Forward search: explore D-paths from (0, 0)
-        // Descending order (.rev().step_by(2)) preserves GNU diff tie-breaking preference
         for k in (-d_isize..=d_isize).rev().step_by(2) {
             if k < min_k || k > max_k {
                 continue;

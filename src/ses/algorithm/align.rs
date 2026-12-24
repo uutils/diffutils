@@ -52,9 +52,8 @@ where
         return EditScript::new(Vec::new());
     }
 
-    let mut aligned = hunks.to_vec();
-    align_axis(old, &mut aligned, Axis::Old, &mut equals);
-    align_axis(new, &mut aligned, Axis::New, &mut equals);
+    let aligned = align_axis(old, hunks.to_vec(), Axis::Old, &mut equals);
+    let aligned = align_axis(new, aligned, Axis::New, &mut equals);
     EditScript::new(aligned)
 }
 
@@ -96,38 +95,42 @@ where
     (start, end)
 }
 
-/// Attempts to coalesce `hunks[i]`'s active-axis range into an earlier hunk.
+/// Attempts to coalesce `cur`'s active-axis range into an earlier hunk in `left`.
 ///
-/// Returns `Some(target_idx)` when a backward merge occurred so the expanded
-/// target hunk can continue coalescing backward if chained merges exist.
+/// On a merge, the expanded target hunk (along with any shifted intermediate
+/// hunks and replacement remainder) is pushed back onto `right` so chained
+/// backward merges continue naturally. Returns `Err(cur)` when no merge occurs.
 fn try_coalesce_backward<T, F>(
     seq: &[T],
-    hunks: &mut Vec<Hunk>,
-    i: usize,
+    left: &mut Vec<Hunk>,
+    right: &mut Vec<Hunk>,
+    cur: Hunk,
     axis: Axis,
     equals: &mut F,
-) -> Option<usize>
+) -> Result<(), Hunk>
 where
     F: FnMut(&T, &T) -> bool,
 {
-    if i == 0 {
-        return None;
-    }
-
-    let (cur_active, cur_other) = axis.split(&hunks[i]);
-    let is_pure = cur_other.is_empty();
-
-    // If `hunks[i]` is pure on `axis` or `hunks[i - 1]` already has active-axis
-    // elements, merge directly into `hunks[i - 1]`. Otherwise (`hunks[i]` is a
-    // replacement hunk preceded by pure-`other` hunks), skip past those
-    // pure-`other` hunks to coalesce with the nearest earlier active-axis hunk.
-    let target_idx = if is_pure || !axis.split(&hunks[i - 1]).0.is_empty() {
-        i - 1
-    } else {
-        (0..i).rfind(|&idx| !axis.split(&hunks[idx]).0.is_empty())?
+    let Some(prev) = left.last() else {
+        return Err(cur);
     };
 
-    let (target_active, target_other) = axis.split(&hunks[target_idx]);
+    let (cur_active, cur_other) = axis.split(&cur);
+    let is_pure = cur_other.is_empty();
+
+    // If `cur` is pure on `axis` or `prev` already has active-axis elements,
+    // merge directly into `prev`. Otherwise (`cur` is a replacement hunk
+    // preceded by pure-`other` hunks), skip past those pure-`other` hunks to
+    // coalesce with the nearest earlier active-axis hunk.
+    let target_idx = if is_pure || !axis.split(prev).0.is_empty() {
+        left.len() - 1
+    } else if let Some(idx) = left.iter().rposition(|h| !axis.split(h).0.is_empty()) {
+        idx
+    } else {
+        return Err(cur);
+    };
+
+    let (target_active, target_other) = axis.split(&left[target_idx]);
     let (bwd_start, bwd_end) = slide_backward(
         seq,
         cur_active.start,
@@ -136,70 +139,77 @@ where
         equals,
     );
     if bwd_start != target_active.end {
-        return None;
+        return Err(cur);
+    }
+
+    if !is_pure {
+        right.push(axis.join(cur_active.end..cur_active.end, cur_other));
     }
 
     let shift_len = cur_active.len();
-    hunks[target_idx] = axis.join(target_active.start..bwd_end, target_other);
-    for mid in &mut hunks[target_idx + 1..i] {
-        let (mid_active, mid_other) = axis.split(mid);
-        *mid = axis.join(
+    while left.len() - 1 > target_idx {
+        let mid = left.pop().expect("intermediate hunk exists");
+        let (mid_active, mid_other) = axis.split(&mid);
+        right.push(axis.join(
             (mid_active.start + shift_len)..(mid_active.end + shift_len),
             mid_other,
-        );
+        ));
     }
-    if is_pure {
-        hunks.remove(i); //NOTE: This probably needs optimization
-    } else {
-        hunks[i] = axis.join(cur_active.end..cur_active.end, cur_other);
-    }
-    Some(target_idx)
+
+    left.pop();
+    right.push(axis.join(target_active.start..bwd_end, target_other));
+    Ok(())
 }
 
-fn align_axis<T, F>(seq: &[T], hunks: &mut Vec<Hunk>, axis: Axis, equals: &mut F)
+/// Runs one alignment pass along `axis` using a two-stack zipper (`left` in
+/// ascending order, `right` in descending order) so merges avoid `Vec::remove`
+/// element shifting
+fn align_axis<T, F>(seq: &[T], mut right: Vec<Hunk>, axis: Axis, equals: &mut F) -> Vec<Hunk>
 where
     F: FnMut(&T, &T) -> bool,
 {
-    let mut i = 0;
+    let mut left = Vec::with_capacity(right.len());
+    right.reverse();
 
-    while i < hunks.len() {
-        let (cur_active, cur_other) = axis.split(&hunks[i]);
+    while let Some(cur) = right.pop() {
+        let (cur_active, cur_other) = axis.split(&cur);
         if cur_active.is_empty() {
-            i += 1;
+            left.push(cur);
             continue;
         }
 
-        if let Some(target_idx) = try_coalesce_backward(seq, hunks, i, axis, equals) {
-            i = target_idx;
-            continue;
-        }
+        let cur = match try_coalesce_backward(seq, &mut left, &mut right, cur, axis, equals) {
+            Ok(()) => continue,
+            Err(cur) => cur,
+        };
 
         let is_pure = cur_other.is_empty();
-        let limit_fwd = hunks
-            .get(i + 1)
+        let limit_fwd = right
+            .last()
             .map_or(seq.len(), |next| axis.split(next).0.start);
         let (fwd_start, fwd_end) =
             slide_forward(seq, cur_active.start, cur_active.end, limit_fwd, equals);
 
-        if i + 1 < hunks.len() && fwd_end == limit_fwd {
-            let (next_active, next_other) = axis.split(&hunks[i + 1]);
-            hunks[i + 1] = axis.join(fwd_start..next_active.end, next_other);
-            if is_pure {
-                hunks.remove(i);
-            } else {
-                hunks[i] = axis.join(cur_active.start..cur_active.start, cur_other);
-                i += 1;
+        if fwd_end == limit_fwd {
+            if let Some(next) = right.last_mut() {
+                let (next_active, next_other) = axis.split(next);
+                *next = axis.join(fwd_start..next_active.end, next_other);
+                if !is_pure {
+                    left.push(axis.join(cur_active.start..cur_active.start, cur_other));
+                }
+                continue;
             }
-            continue;
         }
 
         if is_pure && fwd_start != cur_active.start {
             let shifted_other = cur_other.start + (fwd_start - cur_active.start);
-            hunks[i] = axis.join(fwd_start..fwd_end, shifted_other..shifted_other);
+            left.push(axis.join(fwd_start..fwd_end, shifted_other..shifted_other));
+        } else {
+            left.push(cur);
         }
-
-        i += 1;
     }
+
+    left
 }
 
 #[cfg(test)]
