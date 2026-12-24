@@ -309,12 +309,7 @@ fn push_output<T: Write>(
     Ok(())
 }
 
-pub fn diff<T: Write>(
-    from_file: &[u8],
-    to_file: &[u8],
-    output: &mut T,
-    params: &Params,
-) -> bool {
+pub fn diff<T: Write>(from_file: &[u8], to_file: &[u8], output: &mut T, params: &Params) -> bool {
     //      ^ The left file  ^ The right file
 
     let mut left_lines = comparison_lines_inclusive(from_file, params);
