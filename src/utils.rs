@@ -464,7 +464,7 @@ pub mod testcmds {
     }
 
     impl CmdFactory {
-        pub fn new(&self) -> Command {
+        pub fn command(&self) -> Command {
             match &*self.validated_once {
                 Ok(()) => Command::new(self.cmd),
                 Err(errmsg) => panic!(
@@ -477,7 +477,7 @@ pub mod testcmds {
         fn try_catch_validate(cmd: &CmdFactory) -> Result<(), String> {
             // Note catch_unwind() does _not_ hide error messages, stack traces, etc.
             catch_unwind(|| {
-                let _ = (cmd.validate)(cmd);
+                (cmd.validate)(cmd);
             })
             .map_err(find_panic_message)
         }
@@ -492,7 +492,7 @@ pub mod testcmds {
         } else {
             format!(
                 "Unusual panic payload type {:?}, look for the first thread/test that failed",
-                payload.type_id(),
+                (*payload).type_id(),
             )
         }
     }
@@ -509,7 +509,7 @@ pub mod testcmds {
             let output = Command::new(myself.cmd)
                 .arg("--version")
                 .output()
-                .expect(format!("`{} --version` failed", myself.cmd).as_str());
+                .unwrap_or_else(|e| panic!("`{} --version` failed: {e:?}", myself.cmd));
             // Non-GNU versions have subtle differences. When some newlines are missing in some test
             // patches, the macOS version can even stall the whole test run.
             assert!(output.stdout.starts_with(b"GNU patch"));

@@ -548,7 +548,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg("--context")
                                     .stdin(File::open(format!("{target}/ab.diff")).unwrap())
@@ -630,7 +630,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg("--context")
                                     .stdin(File::open(format!("{target}/ab_.diff")).unwrap())
@@ -715,7 +715,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg("--context")
                                     .stdin(File::open(format!("{target}/abx.diff")).unwrap())
@@ -803,7 +803,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg("--context")
                                     .stdin(File::open(format!("{target}/abr.diff")).unwrap())

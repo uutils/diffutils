@@ -506,7 +506,7 @@ mod tests {
                                 let _ = fb;
                                 println!(
                                     "diff: {:?}",
-                                    String::from_utf8(diff.clone())
+                                    String::from_utf8(diff)
                                         .unwrap_or_else(|_| String::from("[Invalid UTF-8]"))
                                 );
                                 println!(
@@ -523,7 +523,7 @@ mod tests {
                                 use crate::utils::testcmds::PATCH_CMD;
 
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/ab.diff")).unwrap())
                                     .output()
@@ -624,7 +624,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .stdin(File::open(format!("{target}/abn.diff")).unwrap())
                                         .output()
@@ -721,7 +721,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .stdin(File::open(format!("{target}/ab_.diff")).unwrap())
                                         .output()
@@ -803,7 +803,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/abx.diff")).unwrap())
                                     .output()
@@ -890,7 +890,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .stdin(File::open(format!("{target}/abr.diff")).unwrap())
                                     .output()

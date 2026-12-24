@@ -237,7 +237,7 @@ mod tests {
                                 #[cfg(not(windows))] // there's no ed on windows
                                 {
                                     let output = ED_CMD
-                                        .new()
+                                        .command()
                                         .arg(format!("{target}/alef"))
                                         .stdin(File::open(format!("{target}/ab.ed")).unwrap())
                                         .output()
@@ -311,7 +311,7 @@ mod tests {
                                 #[cfg(not(windows))] // there's no ed on windows
                                 {
                                     let output = ED_CMD
-                                        .new()
+                                        .command()
                                         .arg(format!("{target}/alef_"))
                                         .stdin(File::open(format!("{target}/ab_.ed")).unwrap())
                                         .output()
@@ -391,7 +391,7 @@ mod tests {
                                 #[cfg(not(windows))] // there's no ed on windows
                                 {
                                     let output = ED_CMD
-                                        .new()
+                                        .command()
                                         .arg(format!("{target}/alefr"))
                                         .stdin(File::open(format!("{target}/abr.ed")).unwrap())
                                         .output()
