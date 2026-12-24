@@ -389,6 +389,7 @@ fn palette_escapes() {
         // An escaped colon does not end the value.
         (r"ad=3\:2:de=4", "4", "3:2"),
         (r"ad=^[\e^a\_\?\q\\:de=\^", "^", "\x1b\x1b\x01 \x7fq\\"),
+        ("ad=1^?2", "31", "1\x7f?2"),
     ] {
         diff(palette).stdout_only(format!(
             "\x1b[36m2c2\x1b[0m\n\x1b[{deleted}m< rain\x1b[0m\n---\n\x1b[{added}m> snow\x1b[0m\n"

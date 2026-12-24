@@ -85,16 +85,8 @@ impl Palette {
 }
 
 /// Decodes the value at the start of `input`, up to an unescaped colon or
-/// the end, and returns it with the number of bytes it took.
-///
-/// A backslash introduces an octal (`\033`) or hexadecimal (`\x1b`) byte, of
-/// which the low eight bits are kept, one of the escapes `\a`, `\b`, `\e`,
-/// `\f`, `\n`, `\r`, `\t`, `\v`, `\?` (delete) and `\_` (space), or
-/// stands for the next byte itself. A caret makes a control character of the
-/// next byte: `^[` is escape and `^?` is delete.
-///
-/// Returns `None` when the value ends inside an escape or a caret is followed
-/// by anything else than `?` or a byte from `@` to `~`.
+/// the end, and returns it with the number of bytes it took, or `None` when
+/// an escape is malformed.
 fn decode_value(input: &[u8]) -> Option<(Vec<u8>, usize)> {
     let mut value = Vec::new();
     let mut position = 0;
@@ -126,11 +118,12 @@ fn decode_value(input: &[u8]) -> Option<(Vec<u8>, usize)> {
             b'^' => {
                 let control = *input.get(position)?;
                 position += 1;
-                value.push(match control {
-                    b'@'..=b'~' => control & 0x1f,
-                    b'?' => 0x7f,
+                match control {
+                    b'@'..=b'~' => value.push(control & 0x1f),
+                    // Bug-compatible: the `?` is kept after the delete.
+                    b'?' => value.extend_from_slice(b"\x7f?"),
                     _ => return None,
-                });
+                }
             }
             _ => value.push(byte),
         }
@@ -356,7 +349,7 @@ mod tests {
         assert_eq!(added(r"ad=\\\:\=\^\q\E"), Ok(br"\:=^qE".to_vec()));
         assert_eq!(
             added("ad=^@^[^{^a^A^~^_^`^?"),
-            Ok(b"\x00\x1b\x1b\x01\x01\x1e\x1f\x00\x7f".to_vec())
+            Ok(b"\x00\x1b\x1b\x01\x01\x1e\x1f\x00\x7f?".to_vec())
         );
         assert_eq!(added("ad=1=2"), Ok(b"1=2".to_vec()));
         assert_eq!(added("ad=é"), Ok("é".as_bytes().to_vec()));
