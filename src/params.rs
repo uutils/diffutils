@@ -128,9 +128,14 @@ impl Default for Params {
     }
 }
 
+fn prefixed_error(executable: &OsStr, message: &str) -> String {
+    format!("{}: {message}", executable.to_string_lossy())
+}
+
 fn usage_error(executable: &OsStr, message: &str) -> String {
     let exe = executable.to_string_lossy();
-    format!("{exe}: {message}\n{exe}: Try '{exe} --help' for more information.")
+    let error = prefixed_error(executable, message);
+    format!("{error}\n{exe}: Try '{exe} --help' for more information.")
 }
 
 fn missing_argument(executable: &OsStr, param: &OsStr) -> String {
@@ -183,7 +188,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             } else if params.to_label.is_none() {
                 params.to_label = Some(label);
             } else {
-                return Err("too many file label options".to_string());
+                return Err(prefixed_error(
+                    &params.executable,
+                    "too many file label options",
+                ));
             }
             continue;
         }
@@ -272,7 +280,11 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "-p" || param == "--show-c-function" {
             show_c_function = true;
-            push_pattern(&mut params.function_line_patterns, C_FUNCTION_PATTERN)?;
+            push_pattern(
+                &mut params.function_line_patterns,
+                C_FUNCTION_PATTERN,
+                &params.executable,
+            )?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-F"), "--show-function-line") {
@@ -280,6 +292,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             push_pattern(
                 &mut params.function_line_patterns,
                 &pattern.to_string_lossy(),
+                &params.executable,
             )?;
             continue;
         }
@@ -288,6 +301,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             push_pattern(
                 &mut params.ignore_matching_lines,
                 &pattern.to_string_lossy(),
+                &params.executable,
             )?;
             continue;
         }
@@ -604,8 +618,9 @@ fn argument_value(
 }
 
 /// Validates and records a regular-expression pattern (`-p`, `-F` or `-I`).
-fn push_pattern(patterns: &mut Vec<Bre>, pattern: &str) -> Result<(), String> {
-    let bre = Bre::new(pattern).map_err(|error| format!("'{pattern}': {error}"))?;
+fn push_pattern(patterns: &mut Vec<Bre>, pattern: &str, executable: &OsStr) -> Result<(), String> {
+    let bre = Bre::new(pattern)
+        .map_err(|error| prefixed_error(executable, &format!("'{pattern}': {error}")))?;
     patterns.push(bre);
     Ok(())
 }
@@ -937,7 +952,7 @@ mod tests {
     )]
     #[case::too_many_labels(
         &["--label=a", "-L", "b", "-Lc", "foo", "bar"],
-        "too many file label options",
+        "diff: too many file label options",
     )]
     #[case::extra_operand(
         &["foo", "bar", "baz"],
@@ -979,7 +994,7 @@ mod tests {
         &["foo", "bar", "--palette"],
         "diff: option '--palette' requires an argument\ndiff: Try 'diff --help' for more information.",
     )]
-    #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
+    #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "diff: 'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
         assert_eq!(parse(args), Err(expected.to_string()));
     }
@@ -1189,7 +1204,7 @@ mod tests {
         // Invalid BRE is a usage error.
         assert_eq!(
             parse(&["-Ix", "-I\\"]),
-            Err("'\\': Trailing backslash".to_string())
+            Err("diff: '\\': Trailing backslash".to_string())
         );
     }
 

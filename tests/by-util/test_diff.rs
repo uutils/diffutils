@@ -1088,7 +1088,7 @@ fn function_lines() {
     ts.ucmd()
         .args(&["-u", "-F", "\\(", "old.c", "new.c"])
         .fails_with_code(2)
-        .stderr_is("'\\(': Unmatched ( or \\(\n");
+        .stderr_is("diff: '\\(': Unmatched ( or \\(\n");
 }
 
 #[rstest]
