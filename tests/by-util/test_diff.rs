@@ -1824,6 +1824,25 @@ fn ignore_blank_lines_with_real_change_in_same_hunk() {
 }
 
 #[test]
+fn ignore_blank_lines_drops_blank_hunk_but_keeps_later_one() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1\n\n2\n3\n4\n5\n6\n7\n8\n9\nold\n");
+    at.write("b", "1\n2\n3\n4\n5\n6\n7\n8\n9\nnew\n");
+    for (format, hunk) in [
+        ("-u", "@@ -8,4 +7,4 @@\n 7\n 8\n 9\n-old\n+new\n"),
+        (
+            "-c",
+            "***************\n*** 8,11 ****\n  7\n  8\n  9\n! old\n--- 7,10 ----\n  7\n  8\n  9\n! new\n",
+        ),
+    ] {
+        ts.ucmd()
+            .args(&["-B", format, "a", "b"])
+            .fails_with_code(1)
+            .stdout_str_check(|s| s.splitn(3, '\n').nth(2) == Some(hunk));
+    }
+}
+
+#[test]
 fn ignore_blank_lines_ifdef() {
     let (at, ts) = at_and_ts!();
     at.write("a", "a\n\nb\n");
@@ -1876,7 +1895,7 @@ fn ignore_blank_lines_side_by_side_with_real_change_in_same_hunk() {
     at.write("b", "a\nx\n");
     ts.ucmd()
         .args(&["-y", "--width=40", "-B", "a", "b"])
-        .run()
+        .succeeds() // FIXME: should be 1, but -y always exits with 0
         .stdout_is("a\t\t   a\n\t\t   <\nb\t\t   <\n\t\t   >\tx\n");
 
     // A blank line elsewhere is still ignored.
@@ -1884,6 +1903,6 @@ fn ignore_blank_lines_side_by_side_with_real_change_in_same_hunk() {
     at.write("d", "a\nx\nb\nc\n");
     ts.ucmd()
         .args(&["-y", "--width=40", "-B", "c", "d"])
-        .run()
+        .succeeds() // FIXME: same as above
         .stdout_is("a\t\t   a\n\t\t   >\tx\nb\t\t   b\n\t\t   (\nc\t\t   c\n");
 }
