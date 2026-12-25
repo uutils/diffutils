@@ -10,6 +10,14 @@ use std::fs::File;
 use uutests::{at_and_ts, new_ucmd};
 
 #[rstest]
+fn version(#[values("-v", "--version")] arg: &str) {
+    new_ucmd!().arg(arg).succeeds().stdout_only(format!(
+        "diff (uutils diffutils) {}\n",
+        env!("CARGO_PKG_VERSION")
+    ));
+}
+
+#[rstest]
 fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
     at.touch("file");

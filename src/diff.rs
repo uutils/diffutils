@@ -47,6 +47,10 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if params.version {
+        println!("diff (uutils diffutils) {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     // --ignore-matching-lines is only implemented for the normal format so
     // far; fail instead of silently ignoring the option with other formats.
     if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
