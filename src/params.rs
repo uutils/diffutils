@@ -143,6 +143,10 @@ fn missing_argument(executable: &OsStr, param: &OsStr) -> String {
     usage_error(executable, &message)
 }
 
+fn conflicting_output_style(executable: &OsStr) -> String {
+    usage_error(executable, "conflicting output style options")
+}
+
 fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
     let message = format!("extra operand '{}'", param.to_string_lossy());
     usage_error(executable, &message)
@@ -205,10 +209,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             b"--ifdef",
         )? {
             if format.is_some() && format != Some(Format::Ifdef) {
-                return Err(usage_error(
-                    &params.executable,
-                    "conflicting output style options",
-                ));
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Ifdef);
             params.ifdef_name = Some(name);
@@ -356,30 +357,21 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "--normal" {
             if format.is_some() && format != Some(Format::Normal) {
-                return Err(usage_error(
-                    &params.executable,
-                    "conflicting output style options",
-                ));
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Normal);
             continue;
         }
         if param == "-e" || param == "--ed" {
             if format.is_some() && format != Some(Format::Ed) {
-                return Err(usage_error(
-                    &params.executable,
-                    "conflicting output style options",
-                ));
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Ed);
             continue;
         }
         if param == "-y" || param == "--side-by-side" {
             if format.is_some() && format != Some(Format::SideBySide) {
-                return Err(usage_error(
-                    &params.executable,
-                    "conflicting output style options",
-                ));
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::SideBySide);
             continue;
