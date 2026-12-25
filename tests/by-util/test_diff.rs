@@ -139,6 +139,39 @@ fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&st
         .stdout_is("Files file1 and file2 differ\n");
 }
 
+#[test]
+fn short_option_clusters() {
+    let (at, ts) = at_and_ts!();
+    at.write("left", "one\ttwo\n");
+    at.write("right", "one two\n");
+    at.write("same", "one\ttwo\n");
+
+    ts.ucmd()
+        .args(&["-qs", "left", "right"])
+        .fails_with_code(1)
+        .stdout_is("Files left and right differ\n");
+
+    ts.ucmd()
+        .args(&["-sq", "left", "same"])
+        .succeeds()
+        .stdout_is("Files left and same are identical\n");
+
+    ts.ucmd()
+        .args(&["-te", "right", "left"])
+        .fails_with_code(1)
+        .stdout_is("1c\none     two\n.\n");
+
+    ts.ucmd()
+        .args(&["-ue", "left", "right"])
+        .fails_with_code(2)
+        .stderr_contains("Conflicting output style options");
+
+    ts.ucmd()
+        .args(&["-qz", "left", "right"])
+        .fails_with_code(2)
+        .stderr_contains("unrecognized option '-qz'");
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).
