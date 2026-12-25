@@ -7,6 +7,7 @@ pub mod ifdef_diff;
 pub mod macros;
 pub mod normal_diff;
 pub mod params;
+pub mod ses;
 pub mod side_diff;
 pub mod unified_diff;
 pub mod utils;
