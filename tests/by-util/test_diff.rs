@@ -1062,6 +1062,57 @@ fn largest_context_length_wins(#[case] options: &[&str], #[case] header: &str) {
         .stdout_contains(header);
 }
 
+// A count larger than the files means the whole file, even when it does not
+// fit in a usize.
+#[rstest]
+fn huge_context_length(
+    #[values(
+        &["-u99999999999999999999"][..],
+        &["-U99999999999999999999"],
+        &["-U", "99999999999999999999"],
+        &["--unified=99999999999999999999"],
+        &["-99999999999999999999u"],
+        &["-U", "600000000000000000"],
+        &["-U", "18446744073709551615"],
+        &["-c99999999999999999999"],
+        &["-C99999999999999999999"],
+        &["-C", "99999999999999999999"],
+        &["--context=99999999999999999999"],
+        &["-99999999999999999999c"],
+        &["-C", "600000000000000000"],
+        &["-C", "18446744073709551615"]
+    )]
+    options: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("old", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    at.write("new", "1\n2\n3\n4\nX\n6\n7\n8\n9\n");
+    let expected = if options[0].to_lowercase().contains('u') {
+        "--- old\n+++ new\n@@ -1,9 +1,9 @@\n 1\n 2\n 3\n 4\n-5\n+X\n 6\n 7\n 8\n 9\n"
+    } else {
+        "*** old\n--- new\n***************\n\
+         *** 1,9 ****\n  1\n  2\n  3\n  4\n! 5\n  6\n  7\n  8\n  9\n\
+         --- 1,9 ----\n  1\n  2\n  3\n  4\n! X\n  6\n  7\n  8\n  9\n"
+    };
+    ts.ucmd()
+        .args(options)
+        .args(&["--label=old", "--label=new", "old", "new"])
+        .fails_with_code(1)
+        .no_stderr()
+        .stdout_is(expected);
+}
+
+#[rstest]
+fn invalid_context_length(
+    #[values("-U", "-C")] option: &str,
+    #[values("99999999999999999999x", "-1")] count: &str,
+) {
+    new_ucmd!()
+        .args(&[option, count, "old", "new"])
+        .fails_with_code(2)
+        .stderr_contains(format!("invalid context length '{count}'"));
+}
+
 #[test]
 fn function_lines() {
     let (at, ts) = at_and_ts!();
