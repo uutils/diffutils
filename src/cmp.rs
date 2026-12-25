@@ -33,8 +33,15 @@ pub struct Params {
     max_bytes: Option<BytesLimitU64>,
     verbose: bool,
     quiet: bool,
+    stdout_is_dev_null: bool,
     help: bool,
     version: bool,
+}
+
+impl Params {
+    fn suppress_output(&self) -> bool {
+        self.quiet || self.stdout_is_dev_null
+    }
 }
 
 #[inline]
@@ -230,7 +237,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
     // outputting to /dev/null.
     #[cfg(not(target_os = "windows"))]
     if is_stdout_dev_null() {
-        params.quiet = true;
+        params.stdout_is_dev_null = true;
         params.verbose = false;
         params.print_bytes = false;
     }
@@ -330,7 +337,7 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     // If the files have different sizes, we already know they are not identical. If we have not
     // been asked to show even the first difference, we can quit early.
     if let (Some(a_size), Some(b_size)) = (a_size, b_size) {
-        if params.quiet && a_size != b_size {
+        if params.suppress_output() && a_size != b_size {
             return Ok(Cmp::Different);
         }
     }
@@ -354,7 +361,7 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut at_line: u64 = 1;
     // Only the default report gives a line number: -s prints nothing and -l
     // prints byte offsets.
-    let count_lines = !params.quiet && !params.verbose;
+    let count_lines = !params.suppress_output() && !params.verbose;
     let mut start_of_line = true;
     let mut stdout = BufWriter::new(io::stdout().lock());
     let mut compare = Cmp::Equal;
@@ -671,7 +678,7 @@ fn report_eof(
     eof_on: &str,
     params: &Params,
 ) {
-    if params.quiet {
+    if params.suppress_output() {
         return;
     }
 
@@ -715,7 +722,7 @@ fn report_difference(
     at_line: u64,
     params: &Params,
 ) {
-    if params.quiet {
+    if params.suppress_output() {
         return;
     }
 

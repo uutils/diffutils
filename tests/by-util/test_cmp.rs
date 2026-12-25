@@ -118,6 +118,29 @@ fn cmp_incompatible_params() {
         .stderr_str_check(|s| s.ends_with(": options -l and -s are incompatible\n"));
 }
 
+// Writing comparison output to /dev/null should only suppress output, not errors.
+#[test]
+#[cfg(unix)]
+fn cmp_dev_null_stdout_still_reports_errors() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "abc");
+    let dev_null = OpenOptions::new().write(true).open("/dev/null").unwrap();
+
+    ts.ucmd()
+        .args(&["a", "missing"])
+        .set_stdout(dev_null)
+        .fails_with_code(2)
+        .stderr_contains("missing: No such file or directory");
+
+    // Explicit -s still suppresses errors, as before.
+    let dev_null = OpenOptions::new().write(true).open("/dev/null").unwrap();
+    ts.ucmd()
+        .args(&["-s", "a", "missing"])
+        .set_stdout(dev_null)
+        .fails_with_code(2)
+        .no_stderr();
+}
+
 #[rstest]
 #[case::equal("a\n", 0, "")]
 #[case::different("b\n", 1, "a - differ: char 1, line 1\n")]
