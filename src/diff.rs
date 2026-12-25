@@ -181,6 +181,7 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     let mut ifdef_differs = false;
     let mut dropped_hunk = false;
     // run diff
+    let mut side_by_side_differs = false;
     let result: Vec<u8> = match params.format {
         Format::Normal => {
             let (res, dropped) = normal_diff::diff(&from_content, &to_content, params);
@@ -197,26 +198,32 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         }
         // Side by side output is streamed, unless a header may have to come
         // first.
-        Format::SideBySide => match header {
-            None => side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params),
-            Some(header) => {
-                let mut output = Vec::new();
-                let result = side_diff::diff(&from_content, &to_content, &mut output, params);
-                let differs = !result.is_empty();
-                if differs {
-                    output.splice(0..0, header.iter().copied());
+        Format::SideBySide => {
+            side_by_side_differs = if params.brief {
+                side_diff::diff(&from_content, &to_content, &mut io::sink(), params)
+            } else {
+                match header {
+                    None => {
+                        side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params)
+                    }
+                    Some(header) => {
+                        let mut output = header.to_vec();
+                        let differs =
+                            side_diff::diff(&from_content, &to_content, &mut output, params);
+                        if stdout().write_all(&output).is_err() {
+                            return Outcome::Trouble;
+                        }
+                        differs
+                    }
                 }
-                if stdout().write_all(&output).is_err() {
-                    return Outcome::Trouble;
-                }
-                result
-            }
-        },
+            };
+            Vec::new()
+        }
     };
     let differs = if params.format == Format::Ifdef {
         ifdef_differs
     } else {
-        !result.is_empty()
+        side_by_side_differs || !result.is_empty()
     };
     if params.brief {
         if differs {
