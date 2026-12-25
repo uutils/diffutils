@@ -309,6 +309,32 @@ fn push_output<T: Write>(
     Ok(())
 }
 
+fn flush_changes<T: Write>(
+    deleted: &mut Vec<&[u8]>,
+    added: &mut Vec<&[u8]>,
+    output: &mut T,
+    config: &Config,
+) {
+    let paired = deleted.len().min(added.len());
+    for (left_ln, right_ln) in deleted.iter().zip(added.iter()) {
+        // '/' when the right line lacks a trailing newline, else '\\' when only the left one does.
+        let marker = match (left_ln.ends_with(b"\n"), right_ln.ends_with(b"\n")) {
+            (_, false) => b'/',
+            (false, true) => b'\\',
+            (true, true) => b'|',
+        };
+        push_output(left_ln, right_ln, marker, output, config).unwrap();
+    }
+    for left_ln in &deleted[paired..] {
+        push_output(left_ln, b"", b'<', output, config).unwrap();
+    }
+    for right_ln in &added[paired..] {
+        push_output(b"", right_ln, b'>', output, config).unwrap();
+    }
+    deleted.clear();
+    added.clear();
+}
+
 pub fn diff<T: Write>(
     from_file: &[u8],
     to_file: &[u8],
@@ -351,17 +377,21 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
+    // A run of deleted and added lines is printed as rows paired by position, with a '|'
+    // marker, followed by the unpaired lines with '<' or '>'.
+    let mut deleted: Vec<&[u8]> = Vec::new();
+    let mut added: Vec<&[u8]> = Vec::new();
     for result in diff::slice(&left_lines, &right_lines) {
         match result {
-            Result::Left(left_ln) => push_output(left_ln.raw, b"", b'<', output, &config).unwrap(),
-            Result::Right(right_ln) => {
-                push_output(b"", right_ln.raw, b'>', output, &config).unwrap()
-            }
+            Result::Left(left_ln) => deleted.push(left_ln.raw),
+            Result::Right(right_ln) => added.push(right_ln.raw),
             Result::Both(left_ln, right_ln) => {
+                flush_changes(&mut deleted, &mut added, output, &config);
                 push_output(left_ln.raw, right_ln.raw, b' ', output, &config).unwrap()
             }
         }
     }
+    flush_changes(&mut deleted, &mut added, output, &config);
 
     vec![]
 }
@@ -657,29 +687,29 @@ mod tests {
 
         #[rstest]
         #[case::equal_lines("equal", "equal", 1, 0, 0, &[("equal", 2)])]
-        #[case::different_lines("eq", "ne", 2, 1, 1, &[("eq", 1), ("ne", 1)])]
+        #[case::different_lines("eq", "ne", 1, 0, 0, &[("eq", 1), ("ne", 1)])]
         #[case::added_line("", "new line", 1, 0, 1, &[("new line", 1)])]
         #[case::removed_line("old line", "", 1, 1, 0, &[("old line", 1)])]
-        #[case::multiple_changes("line1\nline2\nline3", "line1\nmodified\nline4", 5, 2, 2, &[])]
+        #[case::multiple_changes("line1\nline2\nline3", "line1\nmodified\nline4", 3, 0, 0, &[])]
         #[case::unicode_and_special_chars(
             "á\t€",
             "€\t😊",
-            2,
             1,
-            1,
+            0,
+            0,
             &[("á", 1), ("€", 2), ("😊", 1)]
         )]
-        #[case::mixed_whitespace("  \tspaces", "\t\t tabs", 2, 1, 1, &[("spaces", 1), ("tabs", 1)])]
-        #[case::partially_matching_lines("match\nchange", "match\nupdated", 3, 1, 1, &[("match", 2)])]
+        #[case::mixed_whitespace("  \tspaces", "\t\t tabs", 1, 0, 0, &[("spaces", 1), ("tabs", 1)])]
+        #[case::partially_matching_lines("match\nchange", "match\nupdated", 2, 0, 0, &[("match", 2)])]
         #[case::interleaved_add_remove(
             "A\nB\nC\nD",
             "B\nX\nD\nY",
-            7,
-            3,
-            3,
+            5,
+            1,
+            1,
             &[("A", 1), ("X", 1), ("Y", 1)]
         )]
-        #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 7, 3, 3, &[])]
+        #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 5, 1, 1, &[])]
         #[case::gap_between_changes(
             "Start\nKeep1\nRemove\nKeep2\nEnd",
             "Start\nNew1\nKeep1\nKeep2\nNew2\nEnd",
@@ -691,20 +721,20 @@ mod tests {
         #[case::mixed_operations_complex(
             "Same\nOld1\nSameMid\nOld2\nSameEnd",
             "Same\nNew1\nSameMid\nNew2\nNew3\nSameEnd",
-            8,
-            2,
-            3,
+            6,
+            0,
+            1,
             &[]
         )]
         #[case::insert_remove_middle(
             "Header\nContent1\nFooter",
             "Header\nContent2\nFooter",
-            4,
-            1,
-            1,
+            3,
+            0,
+            0,
             &[("Content1", 1), ("Content2", 1)]
         )]
-        #[case::multiple_adjacent_changes("A\nB\nC\nD\nE", "A\nX\nY\nD\nZ", 8, 3, 3, &[])]
+        #[case::multiple_adjacent_changes("A\nB\nC\nD\nE", "A\nX\nY\nD\nZ", 5, 0, 0, &[])]
         fn output(
             #[case] from_file: &str,
             #[case] to_file: &str,
