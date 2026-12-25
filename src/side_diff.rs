@@ -9,7 +9,7 @@ use std::{io::Write, vec};
 use unicode_width::UnicodeWidthStr;
 
 use crate::params::Params;
-use crate::utils::comparison_lines_inclusive;
+use crate::utils::{comparison_lines_inclusive, has_non_blank_lines, ComparisonLine};
 
 const GUTTER_WIDTH_MIN: usize = 3;
 
@@ -309,6 +309,14 @@ fn push_output<T: Write>(
     Ok(())
 }
 
+/// The text of a line that is only in one file, without its newline.
+fn changed_line<'b>(result: &Result<&ComparisonLine<'b>>) -> Option<&'b [u8]> {
+    match result {
+        Result::Left(ln) | Result::Right(ln) => Some(ln.raw.strip_suffix(b"\n").unwrap_or(ln.raw)),
+        Result::Both(..) => None,
+    }
+}
+
 pub fn diff<T: Write>(
     from_file: &[u8],
     to_file: &[u8],
@@ -351,11 +359,33 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
-    for result in diff::slice(&left_lines, &right_lines) {
+    let results = diff::slice(&left_lines, &right_lines);
+    // With `-B`, a hunk made only of blank lines is marked `(` / `)`; blank lines in a
+    // hunk that also has a real change keep `<` / `>`.
+    let mut blank_only = vec![false; results.len()];
+    if params.ignore_blank_lines {
+        let mut start = 0;
+        while start < results.len() {
+            let end = results[start..]
+                .iter()
+                .position(|r| changed_line(r).is_none())
+                .map_or(results.len(), |n| start + n);
+            let hunk_is_blank =
+                !has_non_blank_lines(results[start..end].iter().filter_map(changed_line));
+            blank_only[start..end].fill(hunk_is_blank);
+            start = end + 1;
+        }
+    }
+
+    for (result, blank_only) in results.into_iter().zip(blank_only) {
         match result {
-            Result::Left(left_ln) => push_output(left_ln.raw, b"", b'<', output, &config).unwrap(),
+            Result::Left(left_ln) => {
+                let symbol = if blank_only { b'(' } else { b'<' };
+                push_output(left_ln.raw, b"", symbol, output, &config).unwrap();
+            }
             Result::Right(right_ln) => {
-                push_output(b"", right_ln.raw, b'>', output, &config).unwrap()
+                let symbol = if blank_only { b')' } else { b'>' };
+                push_output(b"", right_ln.raw, symbol, output, &config).unwrap();
             }
             Result::Both(left_ln, right_ln) => {
                 push_output(left_ln.raw, right_ln.raw, b' ', output, &config).unwrap()
