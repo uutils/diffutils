@@ -139,6 +139,11 @@ impl<'a> ComparisonLine<'a> {
         };
         Self { raw, key }
     }
+
+    /// The bytes that decide whether two lines are equal.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
 }
 
 fn ignore_case_is_posix(params: &Params) -> bool {
