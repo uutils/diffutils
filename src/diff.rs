@@ -60,6 +60,14 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         }
     }
     let both_directories = Path::new(&params.from).is_dir() && Path::new(&params.to).is_dir();
+    // #ifdef output merges two files into one, which two directories can't be.
+    if both_directories && params.format == Format::Ifdef {
+        eprintln!(
+            "{}: -D option not supported with directories",
+            params.executable.to_string_lossy()
+        );
+        return ExitCode::from(2);
+    }
     // Directories, and files whose symbolic links are not followed, are
     // compared by type before their contents.
     let compare_types =
