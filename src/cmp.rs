@@ -318,9 +318,17 @@ pub enum Cmp {
     Different,
 }
 
-pub fn cmp(params: &Params) -> Result<Cmp, String> {
-    let mut from = prepare_reader(&params.from, &params.skip_a, params)?;
-    let mut to = prepare_reader(&params.to, &params.skip_b, params)?;
+#[derive(Debug)]
+pub enum CmpError {
+    /// A reader that went away, as with `| head`.
+    BrokenPipe,
+    Message(String),
+}
+
+pub fn cmp(params: &Params) -> Result<Cmp, CmpError> {
+    let mut from =
+        prepare_reader(&params.from, &params.skip_a, params).map_err(CmpError::Message)?;
+    let mut to = prepare_reader(&params.to, &params.skip_b, params).map_err(CmpError::Message)?;
 
     let mut offset_width = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
 
@@ -360,13 +368,21 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut compare = Cmp::Equal;
     loop {
         // Fill up our buffers.
-        let from_buf = from
-            .fill_buf()
-            .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.from, &e))?;
+        let from_buf = from.fill_buf().map_err(|e| {
+            CmpError::Message(format_failure_to_read_input_file(
+                &params.executable,
+                &params.from,
+                &e,
+            ))
+        })?;
 
-        let to_buf = to
-            .fill_buf()
-            .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.to, &e))?;
+        let to_buf = to.fill_buf().map_err(|e| {
+            CmpError::Message(format_failure_to_read_input_file(
+                &params.executable,
+                &params.to,
+                &e,
+            ))
+        })?;
 
         // Check for EOF conditions.
         if from_buf.is_empty() && to_buf.is_empty() {
@@ -379,6 +395,10 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
             } else {
                 &params.to.to_string_lossy()
             };
+
+            stdout
+                .flush()
+                .map_err(|e| stdout_error(&params.executable, &e))?;
 
             report_eof(at_byte, at_line, start_of_line, eof_on, params);
             return Ok(Cmp::Different);
@@ -423,16 +443,15 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
                         offset_width,
                         &mut output,
                         params,
-                    )?;
-                    stdout.write_all(output.as_slice()).map_err(|e| {
-                        format!(
-                            "{}: error printing output: {e}",
-                            params.executable.to_string_lossy()
-                        )
-                    })?;
+                    );
+                    stdout
+                        .write_all(output.as_slice())
+                        .map_err(|e| stdout_error(&params.executable, &e))?;
                     output.clear();
                 } else {
-                    report_difference(from_byte, to_byte, at_byte, at_line, params);
+                    write_difference(&mut stdout, from_byte, to_byte, at_byte, at_line, params)
+                        .and_then(|()| stdout.flush())
+                        .map_err(|e| stdout_error(&params.executable, &e))?;
                     return Ok(Cmp::Different);
                 }
             }
@@ -456,6 +475,9 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
         to.consume(consumed);
     }
 
+    stdout
+        .flush()
+        .map_err(|e| stdout_error(&params.executable, &e))?;
     Ok(compare)
 }
 
@@ -482,7 +504,19 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
     };
 
     if params.help {
-        println!("{}", usage_string(&params.executable.to_string_lossy()));
+        let mut out = io::stdout().lock();
+        let written = writeln!(
+            out,
+            "{}",
+            usage_string(&params.executable.to_string_lossy())
+        )
+        .and_then(|()| out.flush());
+        if let Err(e) = written {
+            if let CmpError::Message(msg) = stdout_error(&params.executable, &e) {
+                eprintln!("{msg}");
+            }
+            return ExitCode::from(2);
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -501,8 +535,10 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         Ok(Cmp::Equal) => ExitCode::SUCCESS,
         Ok(Cmp::Different) => ExitCode::from(1),
         Err(e) => {
-            if !params.quiet {
-                eprintln!("{e}");
+            if let CmpError::Message(e) = e {
+                if !params.quiet {
+                    eprintln!("{e}");
+                }
             }
             ExitCode::from(2)
         }
@@ -603,7 +639,7 @@ fn format_verbose_difference(
     offset_width: usize,
     output: &mut Vec<u8>,
     params: &Params,
-) -> Result<(), String> {
+) {
     assert!(!params.quiet);
 
     let mut at_byte_buf = itoa::Buffer::new();
@@ -659,8 +695,6 @@ fn format_verbose_difference(
 
         output.push(b'\n');
     }
-
-    Ok(())
 }
 
 #[inline]
@@ -708,15 +742,16 @@ fn report_eof(
 }
 
 #[inline]
-fn report_difference(
+fn write_difference<W: Write>(
+    out: &mut W,
     from_byte: u8,
     to_byte: u8,
     at_byte: BytesLimitU64,
     at_line: u64,
     params: &Params,
-) {
+) -> io::Result<()> {
     if params.quiet {
-        return;
+        return Ok(());
     }
 
     let term = if is_posix_locale("LC_MESSAGES") && !params.print_bytes {
@@ -724,23 +759,37 @@ fn report_difference(
     } else {
         "byte"
     };
-    print!(
+    write!(
+        out,
         "{} {} differ: {term} {}, line {}",
         params.from.to_string_lossy(),
         params.to.to_string_lossy(),
         at_byte,
         at_line
-    );
+    )?;
     if params.print_bytes {
-        print!(
+        write!(
+            out,
             " is {:>3o} {} {:>3o} {}",
             from_byte,
             format_visible_byte(from_byte),
             to_byte,
             format_visible_byte(to_byte)
-        );
+        )?;
     }
-    println!();
+    writeln!(out)
+}
+
+fn stdout_error(executable: &OsString, err: &io::Error) -> CmpError {
+    if err.kind() == io::ErrorKind::BrokenPipe {
+        CmpError::BrokenPipe
+    } else {
+        CmpError::Message(format_failure_to_read_input_file(
+            executable,
+            &OsString::from("standard output"),
+            err,
+        ))
+    }
 }
 
 #[cfg(test)]
