@@ -115,7 +115,51 @@ fn cmp_incompatible_params() {
     new_ucmd!()
         .args(&["-l", "-s", "/etc/passwd", "/etc/group"])
         .fails_with_code(2)
-        .stderr_str_check(|s| s.ends_with(": options -l and -s are incompatible\n"));
+        .stderr_is(
+            "cmp: options -l and -s are incompatible\n\
+             cmp: Try 'cmp --help' for more information.\n",
+        );
+}
+
+#[rstest]
+#[case::no_operand(
+    &[],
+    "cmp: missing operand after 'cmp'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::unrecognized_option(
+    &["--bogus"],
+    "cmp: unrecognized option '--bogus'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::extra_operand(
+    &["a", "b", "1", "2", "extra"],
+    "cmp: extra operand 'extra'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::extra_operand_dash(
+    &["a", "b", "1", "2", "-"],
+    "cmp: extra operand '-'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::extra_operand_after_double_dash(
+    &["--", "a", "b", "1", "2", "extra"],
+    "cmp: extra operand 'extra'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::missing_bytes_arg(
+    &["-n"],
+    "cmp: option requires an argument -- 'n'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::missing_skip_arg(
+    &["-i"],
+    "cmp: option requires an argument -- 'i'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+#[case::invalid_ignore_initial(
+    &["--ignore-initial=1mb", "a", "b"],
+    "cmp: invalid --ignore-initial value '1mb'\ncmp: Try 'cmp --help' for more information.\n",
+)]
+fn cmp_usage_errors(#[case] args: &[&str], #[case] expected: &str) {
+    new_ucmd!()
+        .args(args)
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is(expected);
 }
 
 #[rstest]

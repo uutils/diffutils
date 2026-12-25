@@ -42,6 +42,13 @@ fn usage_string(executable: &str) -> String {
     format!("Usage: {executable} <from> <to>")
 }
 
+#[inline]
+fn usage_error(executable: &str, message: &str) -> String {
+    format!(
+        "{executable}: {message}\n{executable}: Try '{executable} --help' for more information."
+    )
+}
+
 #[cfg(unix)]
 fn is_stdout_dev_null() -> bool {
     let Ok(dev_null) = fs::metadata("/dev/null") else {
@@ -82,8 +89,9 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
             Ok(num) => num,
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => SkipU64::MAX,
             Err(_) => {
-                return Err(format!(
-                    "{executable_str}: invalid --{option} value '{desc}'"
+                return Err(usage_error(
+                    &executable_str,
+                    &format!("invalid --{option} value '{desc}'"),
                 ))
             }
         };
@@ -110,8 +118,9 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
                 "YB" => SkipU64::MAX, // 1_000_000_000_000_000_000_000_000,
                 "Y" => SkipU64::MAX,  // 1_208_925_819_614_629_174_706_176,
                 _ => {
-                    return Err(format!(
-                        "{executable_str}: invalid --{option} value '{desc}'"
+                    return Err(usage_error(
+                        &executable_str,
+                        &format!("invalid --{option} value '{desc}'"),
                     ));
                 }
             };
@@ -143,7 +152,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
             } else if to.is_none() {
                 to = Some(param);
             } else {
-                return Err(usage_string(&executable_str));
+                return Err(usage_error(
+                    &executable_str,
+                    &format!("extra operand '{}'", param.to_string_lossy()),
+                ));
             }
             continue;
         }
@@ -165,7 +177,9 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
         if param == "-n" || param_str.starts_with("--bytes=") {
             let max_bytes = if param == "-n" {
                 opts.next()
-                    .ok_or_else(|| usage_string(&executable_str))?
+                    .ok_or_else(|| {
+                        usage_error(&executable_str, "option requires an argument -- 'n'")
+                    })?
                     .to_string_lossy()
                     .to_string()
             } else {
@@ -178,7 +192,9 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
         if param == "-i" || param_str.starts_with("--ignore-initial=") {
             let skip_desc = if param == "-i" {
                 opts.next()
-                    .ok_or_else(|| usage_string(&executable_str))?
+                    .ok_or_else(|| {
+                        usage_error(&executable_str, "option requires an argument -- 'i'")
+                    })?
                     .to_string_lossy()
                     .to_string()
             } else {
@@ -211,7 +227,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
             return Ok(params);
         }
         if param_str.starts_with('-') {
-            return Err(format!("unrecognized option '{}'", param.to_string_lossy()));
+            return Err(usage_error(
+                &executable_str,
+                &format!("unrecognized option '{}'", param.to_string_lossy()),
+            ));
         }
         if from.is_none() {
             from = Some(param);
@@ -222,7 +241,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
         } else if skip_pos2.is_none() {
             skip_pos2 = Some(parse_size(&param_str, "ignore-initial", &param_str)?);
         } else {
-            return Err(usage_string(&executable_str));
+            return Err(usage_error(
+                &executable_str,
+                &format!("extra operand '{}'", param.to_string_lossy()),
+            ));
         }
     }
 
@@ -236,8 +258,9 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
     }
 
     if params.quiet && params.verbose {
-        return Err(format!(
-            "{executable_str}: options -l and -s are incompatible"
+        return Err(usage_error(
+            &executable_str,
+            "options -l and -s are incompatible",
         ));
     }
 
@@ -246,7 +269,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
     } else if let Some(param) = opts.next() {
         param
     } else {
-        return Err(usage_string(&executable_str));
+        return Err(usage_error(
+            &executable_str,
+            &format!("missing operand after '{executable_str}'"),
+        ));
     };
     params.to = if let Some(to) = to {
         to
@@ -267,6 +293,13 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
             let param_str = param.to_string_lossy().to_string();
             skip_pos2 = Some(parse_size(&param_str, "ignore-initial", &param_str)?);
         }
+    }
+
+    if let Some(param) = opts.next() {
+        return Err(usage_error(
+            &executable_str,
+            &format!("extra operand '{}'", param.to_string_lossy()),
+        ));
     }
 
     // Like GNU cmp, use the larger of the -i value and the positional skip.
@@ -913,22 +946,50 @@ mod tests {
     }
 
     #[rstest]
-    #[case::too_many_operands(&["foo", "bar", "1", "2", "3"], "Usage: cmp <from> <to>")]
-    #[case::no_operand(&[], "Usage: cmp <from> <to>")]
+    #[case::too_many_operands(
+        &["foo", "bar", "1", "2", "3"],
+        "cmp: extra operand '3'\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::too_many_operands_after_double_dash(
+        &["--", "foo", "bar", "1", "2", "3"],
+        "cmp: extra operand '3'\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::no_operand(
+        &[],
+        "cmp: missing operand after 'cmp'\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::unrecognized_option(
+        &["--bogus", "foo", "bar"],
+        "cmp: unrecognized option '--bogus'\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::missing_bytes_arg(
+        &["-n"],
+        "cmp: option requires an argument -- 'n'\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::missing_skip_arg(
+        &["-i"],
+        "cmp: option requires an argument -- 'i'\ncmp: Try 'cmp --help' for more information.",
+    )]
     // Some options do not mix.
-    #[case::verbose_and_quiet(&["-l", "-s", "foo", "bar"], "cmp: options -l and -s are incompatible")]
-    #[case::invalid_bytes(&["--bytes=1x", "foo", "bar"], "cmp: invalid --bytes value '1x'")]
+    #[case::verbose_and_quiet(
+        &["-l", "-s", "foo", "bar"],
+        "cmp: options -l and -s are incompatible\ncmp: Try 'cmp --help' for more information.",
+    )]
+    #[case::invalid_bytes(
+        &["--bytes=1x", "foo", "bar"],
+        "cmp: invalid --bytes value '1x'\ncmp: Try 'cmp --help' for more information.",
+    )]
     #[case::invalid_skip_suffix(
         &["--ignore-initial=1mb", "foo", "bar"],
-        "cmp: invalid --ignore-initial value '1mb'",
+        "cmp: invalid --ignore-initial value '1mb'\ncmp: Try 'cmp --help' for more information.",
     )]
     #[case::invalid_skip_triple(
         &["--ignore-initial=1:2:3", "foo", "bar"],
-        "cmp: invalid --ignore-initial value '1:2:3'",
+        "cmp: invalid --ignore-initial value '1:2:3'\ncmp: Try 'cmp --help' for more information.",
     )]
     #[case::invalid_skip_negative(
         &["--ignore-initial=-1", "foo", "bar"],
-        "cmp: invalid --ignore-initial value '-1'",
+        "cmp: invalid --ignore-initial value '-1'\ncmp: Try 'cmp --help' for more information.",
     )]
     fn invalid(#[case] args: &[&str], #[case] error: &str) {
         assert_eq!(parse(args), Err(error.to_string()));
