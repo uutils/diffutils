@@ -74,11 +74,31 @@ pub fn parse_params<I: Iterator<Item = OsString>>(mut opts: Peekable<I>) -> Resu
     let executable_str = executable.to_string_lossy().to_string();
 
     // Sizes for --ignore-initial and --bytes, with the same unit suffixes.
+    // Like GNU cmp, numbers are read as C integers: leading whitespace and a
+    // single '+' are allowed, "0x" means hexadecimal, "0b" binary, and any
+    // other leading '0' octal.
     let parse_size = |param: &str, option: &str, desc: &str| -> Result<SkipU64, String> {
+        let param = param.trim_start_matches(|c| matches!(c, ' ' | '\t'..='\r'));
+        let param = param.strip_prefix('+').unwrap_or(param);
+        let (radix, param) = if let Some(hex) = param
+            .strip_prefix("0x")
+            .or_else(|| param.strip_prefix("0X"))
+        {
+            (16, hex)
+        } else if let Some(bin) = param
+            .strip_prefix("0b")
+            .or_else(|| param.strip_prefix("0B"))
+        {
+            (2, bin)
+        } else if param.starts_with('0') {
+            (8, param)
+        } else {
+            (10, param)
+        };
         let suffix_start = param
-            .find(|b: char| !b.is_ascii_digit())
+            .find(|c: char| !c.is_digit(radix))
             .unwrap_or(param.len());
-        let mut num = match param[..suffix_start].parse::<SkipU64>() {
+        let mut num = match SkipU64::from_str_radix(&param[..suffix_start], radix) {
             Ok(num) => num,
             Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => SkipU64::MAX,
             Err(_) => {
@@ -909,6 +929,111 @@ mod tests {
                 ..foo_bar()
             }),
             parse(&["-i", &skip, "foo", "bar"])
+        );
+    }
+
+    // C-style integer prefixes, as accepted by GNU cmp.
+    #[rstest]
+    #[case::octal("010", 8)]
+    #[case::octal_16("020", 16)]
+    #[case::octal_leading_zeros("000010", 8)]
+    #[case::zero("0", 0)]
+    #[case::double_zero("00", 0)]
+    #[case::hex_lower("0x8", 8)]
+    #[case::hex_upper("0X8", 8)]
+    #[case::hex_letters("0xfF", 255)]
+    #[case::binary_lower("0b10", 2)]
+    #[case::binary_upper("0B1", 1)]
+    #[case::binary_zero("0b0", 0)]
+    #[case::plus("+8", 8)]
+    #[case::plus_octal("+010", 8)]
+    #[case::plus_hex("+0x8", 8)]
+    #[case::plus_zero("+0", 0)]
+    #[case::leading_space(" 8", 8)]
+    #[case::leading_tab("\t8", 8)]
+    #[case::leading_vertical_tab("\x0b8", 8)]
+    #[case::leading_spaces_octal("  010", 8)]
+    #[case::leading_space_plus(" +8", 8)]
+    #[case::octal_kibi("010K", 8 * 1_024)]
+    #[case::octal_kilo("010kB", 8_000)]
+    #[case::hex_kibi("0x8K", 8_192)]
+    #[case::hex_kilo("0X8kB", 8_000)]
+    #[case::binary_kibi("0b10K", 2_048)]
+    #[case::zero_kibi("0K", 0)]
+    // "B" and "E" are hex digits, not suffixes, after "0x".
+    #[case::hex_digit_b("0x8B", 0x8b)]
+    #[case::hex_digits_eb("0x8EB", 0x8eb)]
+    #[case::hex_overflow("0xFFFFFFFFFFFFFFFFFFFF", SkipU64::MAX)]
+    fn prefixed_sizes(#[case] value: &str, #[case] expected: SkipU64) {
+        let skip = Params {
+            skip_a: Some(expected),
+            skip_b: Some(expected),
+            ..foo_bar()
+        };
+        assert_eq!(parse(&["-i", value, "foo", "bar"]), Ok(skip.clone()));
+        assert_eq!(
+            parse(&[&format!("--ignore-initial={value}"), "foo", "bar"]),
+            Ok(skip.clone())
+        );
+        assert_eq!(parse(&["foo", "bar", value, value]), Ok(skip));
+        let max_bytes = Params {
+            max_bytes: Some(expected),
+            ..foo_bar()
+        };
+        assert_eq!(parse(&["-n", value, "foo", "bar"]), Ok(max_bytes.clone()));
+        assert_eq!(
+            parse(&[&format!("--bytes={value}"), "foo", "bar"]),
+            Ok(max_bytes)
+        );
+    }
+
+    #[rstest]
+    #[case::octal_skip_a("010:1", 8, 1)]
+    #[case::octal_skip_b("0:010", 0, 8)]
+    #[case::hex_and_binary("0x10:0b11", 16, 3)]
+    #[case::suffixes("010K:0x1kB", 8_192, 1_000)]
+    fn prefixed_skip_pair(#[case] value: &str, #[case] skip_a: SkipU64, #[case] skip_b: SkipU64) {
+        assert_eq!(
+            parse(&["-i", value, "foo", "bar"]),
+            Ok(Params {
+                skip_a: Some(skip_a),
+                skip_b: Some(skip_b),
+                ..foo_bar()
+            })
+        );
+    }
+
+    #[rstest]
+    #[case::invalid_octal_8("08")]
+    #[case::invalid_octal_9("09")]
+    #[case::invalid_octal_suffix("08K")]
+    #[case::bare_hex("0x")]
+    #[case::bare_hex_upper("0X")]
+    #[case::bare_hex_suffix("0xK")]
+    #[case::invalid_hex("0xg")]
+    #[case::bare_binary("0b")]
+    #[case::bare_binary_upper("0B")]
+    #[case::bare_binary_suffix("0bK")]
+    #[case::invalid_binary("0b2")]
+    #[case::octal_prefix("0o10")]
+    #[case::double_plus("++8")]
+    #[case::plus_space("+ 8")]
+    #[case::only_plus("+")]
+    #[case::only_space(" ")]
+    #[case::empty("")]
+    #[case::trailing_space("8 ")]
+    #[case::trailing_x("8x")]
+    fn invalid_prefixed_sizes(#[case] value: &str) {
+        let skip_error = format!("cmp: invalid --ignore-initial value '{value}'");
+        assert_eq!(parse(&["-i", value, "foo", "bar"]), Err(skip_error.clone()));
+        assert_eq!(parse(&["foo", "bar", value]), Err(skip_error));
+        assert_eq!(
+            parse(&["-i", &format!("{value}:0"), "foo", "bar"]),
+            Err(format!("cmp: invalid --ignore-initial value '{value}:0'"))
+        );
+        assert_eq!(
+            parse(&["-n", value, "foo", "bar"]),
+            Err(format!("cmp: invalid --bytes value '{value}'"))
         );
     }
 
