@@ -1088,7 +1088,7 @@ fn function_lines() {
     ts.ucmd()
         .args(&["-u", "-F", "\\(", "old.c", "new.c"])
         .fails_with_code(2)
-        .stderr_is("'\\(': Unmatched ( or \\(\n");
+        .stderr_is("diff: '\\(': Unmatched ( or \\(\n");
 }
 
 #[rstest]
@@ -1669,7 +1669,7 @@ fn ifdef_diff_conflict_error() {
     ts.ucmd()
         .args(&["-D", "FOO", "-u", "file1", "file2"])
         .fails_with_code(2)
-        .stderr_contains("Conflicting output style options");
+        .stderr_is("diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n");
 }
 
 #[test]
