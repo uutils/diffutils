@@ -82,7 +82,9 @@ impl Config {
         // here, since it's not very clear and may cause some confusion
 
         let w = full_width as isize;
-        let t = tab_size as isize;
+        // Column two starts on a tab stop only to keep the tabs of the right
+        // half aligned. With --expand-tabs none are left, so any column will do.
+        let t = if expanded { 1 } else { tab_size as isize };
         let t_plus_g = t + GUTTER_WIDTH_MIN as isize;
         let unaligned_off = (w >> 1) + (t_plus_g >> 1) + (w & t_plus_g & 1);
         let off = unaligned_off - unaligned_off % t;
@@ -765,7 +767,10 @@ mod tests {
         #[rstest]
         #[case::full_width_80_tab_4(80, 4, false, 37, 40, 38)]
         // (16 + 24 - 1) / 2 = 19.5
-        #[case::full_width_40_tab_8(40, 8, true, 16, 24, 19)]
+        #[case::full_width_40_tab_8(40, 8, false, 16, 24, 19)]
+        #[case::full_width_40_tab_8_expanded(40, 8, true, 18, 22, 19)]
+        #[case::full_width_130_tab_8(130, 8, false, 61, 64, 62)]
+        #[case::full_width_130_tab_8_expanded(130, 8, true, 63, 67, 64)]
         #[case::full_width_30_tab_2(30, 2, false, 13, 16, 14)]
         #[case::small_width_10_tab_4(10, 4, false, 2, 8, 4)]
         #[case::minimal_width_3_tab_4(3, 4, false, 0, 3, 1)]
