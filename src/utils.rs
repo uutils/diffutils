@@ -195,6 +195,71 @@ impl<'a> PartialEq for ComparisonLine<'a> {
     }
 }
 
+/// Compares lines like [`diff::slice`], except that when only one of two
+/// common lines lacks its newline, they are a deletion and an insertion.
+/// `expected_missing_nl` and `actual_missing_nl` tell whether the last line of
+/// each file lacks its newline.
+pub fn compare_lines<'a, 'b>(
+    expected: &'b [ComparisonLine<'a>],
+    actual: &'b [ComparisonLine<'a>],
+    expected_missing_nl: bool,
+    actual_missing_nl: bool,
+) -> Vec<diff::Result<&'b ComparisonLine<'a>>> {
+    let mut edits = diff::slice(expected, actual);
+    if expected_missing_nl || actual_missing_nl {
+        let is_last = |line, lines: &'b [ComparisonLine<'a>]| {
+            lines.last().is_some_and(|last| std::ptr::eq(line, last))
+        };
+        let change = edits.iter().rposition(|edit| match edit {
+            diff::Result::Both(old, new) => {
+                (expected_missing_nl && is_last(*old, expected))
+                    != (actual_missing_nl && is_last(*new, actual))
+            }
+            _ => false,
+        });
+        if let Some(index) = change {
+            if let diff::Result::Both(old, new) = edits[index] {
+                edits.splice(
+                    index..=index,
+                    [diff::Result::Left(old), diff::Result::Right(new)],
+                );
+            }
+        }
+    }
+    edits
+}
+
+/// Whether every line matches at least one of the `-I` patterns, so that a
+/// change made of these lines is to be ignored.
+pub fn all_lines_match<'a>(lines: impl IntoIterator<Item = &'a [u8]>, patterns: &[Bre]) -> bool {
+    !patterns.is_empty()
+        && lines
+            .into_iter()
+            .all(|line| patterns.iter().any(|pattern| pattern.is_match(line)))
+}
+
+/// Whether the change starting at the first of `edits` is to be ignored because
+/// all its lines match the `-I` patterns.
+pub fn is_ignored_change(edits: &[diff::Result<&ComparisonLine>], patterns: &[Bre]) -> bool {
+    let lines = edits.iter().map_while(|edit| match edit {
+        diff::Result::Left(line) | diff::Result::Right(line) => Some(line.raw),
+        diff::Result::Both(..) => None,
+    });
+    all_lines_match(lines, patterns)
+}
+
+/// The largest number of common lines before a change that still lets it join
+/// the previous hunk of the context or unified format. Like GNU diff, that is
+/// twice the context size, but an ignored change only joins a hunk that already
+/// reaches it with its trailing context.
+pub fn max_hunk_gap(context_size: usize, ignored: bool) -> usize {
+    if ignored {
+        context_size.saturating_sub(1)
+    } else {
+        2 * context_size
+    }
+}
+
 /// The marker to write before a line of the normal, context or unified
 /// format: `prefix`, without its trailing blanks if `line` is empty and
 /// `--suppress-blank-empty` is given.

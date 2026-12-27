@@ -47,9 +47,14 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // --ignore-matching-lines is only implemented for the normal format so
-    // far; fail instead of silently ignoring the option with other formats.
-    if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+    // --ignore-matching-lines is only implemented for some formats so far;
+    // fail instead of silently ignoring the option with the other ones.
+    if !params.ignore_matching_lines.is_empty()
+        && !matches!(
+            params.format,
+            Format::Normal | Format::Unified | Format::Context
+        )
+    {
         eprintln!("--ignore-matching-lines is not supported with this output format yet");
         return ExitCode::from(2);
     }

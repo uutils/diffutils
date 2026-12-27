@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use crate::params::Params;
-use crate::utils::{comparison_lines, do_write_line, line_prefix};
+use crate::utils::{
+    compare_lines, comparison_lines, do_write_line, is_ignored_change, line_prefix, max_hunk_gap,
+};
 use crate::utils::{
     get_modification_time, is_posix_locale, write_file_header, FunctionLineFinder, TimestampStyle,
 };
@@ -29,6 +31,8 @@ struct Mismatch {
     pub actual_missing_nl: bool,
     pub expected_all_context: bool,
     pub actual_all_context: bool,
+    /// Whether all the changes of the hunk are to be ignored (`-I`).
+    pub ignored: bool,
 }
 
 impl Mismatch {
@@ -42,6 +46,7 @@ impl Mismatch {
             actual_missing_nl: false,
             expected_all_context: false,
             actual_all_context: false,
+            ignored: true,
         }
     }
 }
@@ -97,14 +102,14 @@ impl ChangeBlock {
 // Produces a diff between the expected output and actual output.
 fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let context_size = params.context_count;
-    let stop_early = params.brief;
+    // -I needs every change to tell whether they are all ignored
+    let stop_early = params.brief && params.ignore_matching_lines.is_empty();
     let mut line_number_expected = 1;
     let mut line_number_actual = 1;
+    // the common lines before the current one, at most `context_size` of them
     let mut context_queue: VecDeque<(&[u8], &[u8])> = VecDeque::with_capacity(context_size);
-    // Like GNU diff, keep changes in one hunk while at most twice the context
-    // size of unchanged lines separates them.
-    let max_gap = 2 * context_size;
-    let mut lines_since_mismatch = max_gap + 1;
+    // more than any gap within a hunk, so that the first change starts a hunk
+    let mut lines_since_mismatch = max_hunk_gap(context_size, false) + 1;
     let mut results = Vec::new();
     let mut mismatch = Mismatch::new(0, 0);
 
@@ -126,114 +131,71 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
 
     let mut block: Option<ChangeBlock> = None;
 
-    for result in diff::slice(&expected_lines, &actual_lines) {
-        match result {
+    let edits = compare_lines(
+        &expected_lines,
+        &actual_lines,
+        expected_lines.len() > expected_lines_count,
+        actual_lines.len() > actual_lines_count,
+    );
+    for (index, edit) in edits.iter().enumerate() {
+        let is_change = !matches!(edit, diff::Result::Both(..));
+        if is_change && lines_since_mismatch > 0 {
+            // the first line of a change
+            let ignored = is_ignored_change(&edits[index..], &params.ignore_matching_lines);
+            let mut already_written = context_queue.len();
+            if lines_since_mismatch > max_hunk_gap(context_size, ignored) {
+                results.push(mismatch);
+                mismatch = Mismatch::new(
+                    line_number_expected - context_queue.len(),
+                    line_number_actual - context_queue.len(),
+                );
+                already_written = 0;
+            } else {
+                // the queue also holds lines of the trailing context
+                already_written -= lines_since_mismatch.saturating_sub(context_size);
+            }
+            for (exp_line, act_line) in context_queue.drain(..).skip(already_written) {
+                mismatch.expected.push(DiffLine::Context(exp_line.to_vec()));
+                mismatch.actual.push(DiffLine::Context(act_line.to_vec()));
+            }
+            mismatch.ignored &= ignored;
+            lines_since_mismatch = 0;
+        }
+        match edit {
             diff::Result::Left(str) => {
-                if lines_since_mismatch > max_gap {
-                    results.push(mismatch);
-                    mismatch = Mismatch::new(
-                        line_number_expected - context_queue.len(),
-                        line_number_actual - context_queue.len(),
-                    );
-                }
-
-                while let Some((exp_line, act_line)) = context_queue.pop_front() {
-                    mismatch.expected.push(DiffLine::Context(exp_line.to_vec()));
-                    mismatch.actual.push(DiffLine::Context(act_line.to_vec()));
-                }
-
                 ChangeBlock::mark(&mut block, &mismatch, true, false);
                 mismatch.expected.push(DiffLine::Add(str.to_vec()));
                 if line_number_expected > expected_lines_count {
                     mismatch.expected_missing_nl = true;
                 }
                 line_number_expected += 1;
-                lines_since_mismatch = 0;
             }
             diff::Result::Right(str) => {
-                if lines_since_mismatch > max_gap {
-                    results.push(mismatch);
-                    mismatch = Mismatch::new(
-                        line_number_expected - context_queue.len(),
-                        line_number_actual - context_queue.len(),
-                    );
-                }
-
-                while let Some((exp_line, act_line)) = context_queue.pop_front() {
-                    mismatch.expected.push(DiffLine::Context(exp_line.to_vec()));
-                    mismatch.actual.push(DiffLine::Context(act_line.to_vec()));
-                }
-
                 ChangeBlock::mark(&mut block, &mismatch, false, true);
                 mismatch.actual.push(DiffLine::Add(str.to_vec()));
                 if line_number_actual > actual_lines_count {
                     mismatch.actual_missing_nl = true;
                 }
                 line_number_actual += 1;
-                lines_since_mismatch = 0;
             }
             diff::Result::Both(str1, str2) => {
-                // if one of them is missing a newline and the other isn't, then they don't actually match
-                if (line_number_actual > actual_lines_count)
-                    && (line_number_expected > expected_lines_count)
-                {
-                    ChangeBlock::close(&mut block, &mut mismatch);
-                    // this is the last line: lines still in the queue are past
-                    // the trailing context and there is no next hunk to lead into
-                    if lines_since_mismatch < context_size {
-                        mismatch.expected.push(DiffLine::Context(str1.to_vec()));
-                        mismatch.actual.push(DiffLine::Context(str2.to_vec()));
+                ChangeBlock::close(&mut block, &mut mismatch);
+                if lines_since_mismatch < context_size {
+                    mismatch.expected.push(DiffLine::Context(str1.to_vec()));
+                    mismatch.actual.push(DiffLine::Context(str2.to_vec()));
+                    // both files lack the final newline, or neither does
+                    if line_number_expected > expected_lines_count {
                         mismatch.expected_missing_nl = true;
                         mismatch.actual_missing_nl = true;
                     }
-                } else if line_number_actual > actual_lines_count {
-                    if lines_since_mismatch > max_gap {
-                        results.push(mismatch);
-                        mismatch = Mismatch::new(
-                            line_number_expected - context_queue.len(),
-                            line_number_actual - context_queue.len(),
-                        );
-                    }
-                    while let Some((exp_line, act_line)) = context_queue.pop_front() {
-                        mismatch.expected.push(DiffLine::Context(exp_line.to_vec()));
-                        mismatch.actual.push(DiffLine::Context(act_line.to_vec()));
-                    }
-                    ChangeBlock::mark(&mut block, &mismatch, true, true);
-                    mismatch.expected.push(DiffLine::Change(str1.to_vec()));
-                    mismatch.actual.push(DiffLine::Change(str2.to_vec()));
-                    mismatch.actual_missing_nl = true;
-                    lines_since_mismatch = 0;
-                } else if line_number_expected > expected_lines_count {
-                    if lines_since_mismatch > max_gap {
-                        results.push(mismatch);
-                        mismatch = Mismatch::new(
-                            line_number_expected - context_queue.len(),
-                            line_number_actual - context_queue.len(),
-                        );
-                    }
-                    while let Some((exp_line, act_line)) = context_queue.pop_front() {
-                        mismatch.expected.push(DiffLine::Context(exp_line.to_vec()));
-                        mismatch.actual.push(DiffLine::Context(act_line.to_vec()));
-                    }
-                    ChangeBlock::mark(&mut block, &mismatch, true, true);
-                    mismatch.expected.push(DiffLine::Change(str1.to_vec()));
-                    mismatch.expected_missing_nl = true;
-                    mismatch.actual.push(DiffLine::Change(str2.to_vec()));
-                    lines_since_mismatch = 0;
-                } else {
-                    ChangeBlock::close(&mut block, &mut mismatch);
-                    debug_assert!(context_queue.len() <= context_size);
-                    if context_queue.len() >= context_size {
-                        let _ = context_queue.pop_front();
-                    }
-                    if lines_since_mismatch < context_size {
-                        mismatch.expected.push(DiffLine::Context(str1.to_vec()));
-                        mismatch.actual.push(DiffLine::Context(str2.to_vec()));
-                    } else if context_size > 0 {
-                        context_queue.push_back((str1.raw, str2.raw));
-                    }
-                    lines_since_mismatch += 1;
                 }
+                if context_queue.len() >= context_size {
+                    let _ = context_queue.pop_front();
+                }
+                if context_size > 0 {
+                    context_queue.push_back((str1.raw, str2.raw));
+                }
+                lines_since_mismatch += 1;
                 line_number_expected += 1;
                 line_number_actual += 1;
             }
@@ -252,6 +214,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
 
     if results.is_empty() && expected_lines_count != actual_lines_count {
         let mut mismatch = Mismatch::new(expected_lines.len(), actual_lines.len());
+        mismatch.ignored = false;
         // empty diff and only expected lines has a missing line at end
         if expected_lines_count != expected_lines.len() {
             mismatch.expected.push(DiffLine::Change(
@@ -285,6 +248,8 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
             results.push(mismatch);
         }
     }
+
+    results.retain(|mismatch| !mismatch.ignored);
 
     // hunks with pure context lines get truncated to empty
     for mismatch in &mut results {

@@ -1254,10 +1254,80 @@ fn ignore_matching_lines_unsupported_format() {
     at.write("a", "1\n");
     at.write("b", "2\n");
     ts.ucmd()
-        .args(&["-u", "-I", "1", "a", "b"])
+        .args(&["-y", "-I", "1", "a", "b"])
         .fails_with_code(2)
         .no_stdout()
         .stderr_contains("--ignore-matching-lines");
+}
+
+// An ignored change shows up in the unified and context formats when it is
+// within the context of another change.
+#[rstest]
+#[case::unified("-u", "@@ -1,4 +1,4 @@\n-1a\n+1b\n 2\n-3a\n+3b\n 4\n")]
+#[case::context(
+    "-c",
+    "***************\n*** 1,4 ****\n! 1a\n  2\n! 3a\n  4\n--- 1,4 ----\n! 1b\n  2\n! 3b\n  4\n"
+)]
+fn ignore_matching_lines_keeps_ignored_changes_in_context(
+    #[case] format: &str,
+    #[case] expected: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n4\n");
+    at.write("b", "1b\n2\n3b\n4\n");
+    ts.ucmd()
+        .args(&[format, "-I", "3", "a", "b"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| s.ends_with(expected));
+}
+
+// An ignored change (x) after another one (k) is left out once the trailing
+// context stops short of it, while one before it is shown up to twice the
+// context size away. The context of the two hunks may then overlap.
+#[rstest]
+#[case::before(1, "x\n2\n3\nk\n5\n", "X\n2\n3\nK\n5\n", &["@@ -1,5 +1,5 @@"])]
+#[case::too_far_before(1, "x\n2\n3\n4\nk\n6\n", "X\n2\n3\n4\nK\n6\n", &["@@ -4,3 +4,3 @@"])]
+#[case::after(2, "k\n2\nx\n4\n", "K\n2\nX\n4\n", &["@@ -1,4 +1,4 @@"])]
+#[case::too_far_after(1, "k\n2\nx\n4\n", "K\n2\nX\n4\n", &["@@ -1,2 +1,2 @@"])]
+#[case::overlap(
+    1,
+    "k\n2\nx\n4\nk\n",
+    "K\n2\nX\n4\nK\n",
+    &["@@ -1,2 +1,2 @@", "@@ -2,4 +2,4 @@"]
+)]
+#[case::no_context(0, "x\n2\nk\n", "X\n2\nK\n", &["@@ -3 +3 @@"])]
+#[case::left_out_lines_still_count(1, "x\n2\n3\n4\nk\n", "2\n3\n4\nK\n", &["@@ -4,2 +3,2 @@"])]
+#[case::missing_newline(1, "x\n2\n3\n4\nk", "X\n2\n3\n4\nk\n", &["@@ -4,2 +4,2 @@"])]
+fn ignore_matching_lines_unified_hunks(
+    #[case] context: usize,
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] expected: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", from);
+    at.write("b", to);
+    ts.ucmd()
+        .args(&["-I", "[xX]", &format!("-U{context}"), "a", "b"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| {
+            let hunks: Vec<&str> = s.lines().filter(|line| line.starts_with("@@")).collect();
+            hunks == expected
+        });
+}
+
+#[rstest]
+fn ignore_matching_lines_all_filtered_in_context_formats(
+    #[values("-u", "-c")] format: &str,
+    #[values("-a", "-q")] report: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&[format, report, "-I", "1", "-I", "3", "a", "b"])
+        .succeeds()
+        .no_stdout();
 }
 
 // A function line is cut at 40 bytes, even inside a multi-byte character.

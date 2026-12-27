@@ -7,7 +7,7 @@ use std::io::Write;
 
 use crate::bre::Bre;
 use crate::params::Params;
-use crate::utils::{comparison_lines, do_write_line, line_prefix};
+use crate::utils::{all_lines_match, comparison_lines, do_write_line, line_prefix};
 
 #[derive(Debug, PartialEq)]
 struct Mismatch {
@@ -33,13 +33,8 @@ impl Mismatch {
 
     /// Whether every inserted and deleted line matches at least one `-I` pattern.
     fn is_ignored(&self, patterns: &[Bre]) -> bool {
-        if patterns.is_empty() {
-            return false;
-        }
-        self.expected
-            .iter()
-            .chain(self.actual.iter())
-            .all(|line| patterns.iter().any(|pattern| pattern.is_match(line)))
+        let lines = self.expected.iter().chain(&self.actual);
+        all_lines_match(lines.map(Vec::as_slice), patterns)
     }
 }
 
