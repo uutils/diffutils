@@ -282,12 +282,12 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.ignore_file_name_case = true;
             continue;
         }
-        if param == "-B" || param == "--ignore-blank-lines" {
-            params.ignore_blank_lines = true;
-            continue;
-        }
         if param == "--no-ignore-file-name-case" {
             params.ignore_file_name_case = false;
+            continue;
+        }
+        if param == "-B" || param == "--ignore-blank-lines" {
+            params.ignore_blank_lines = true;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-S"), "--starting-file") {

@@ -1843,6 +1843,57 @@ fn ignore_blank_lines_drops_blank_hunk_but_keeps_later_one() {
 }
 
 #[test]
+fn ignore_blank_lines_hunk_grouping() {
+    let (at, ts) = at_and_ts!();
+    // Expected hunks are what GNU diff 3.12 prints.
+    for (a, b, unified, context) in [
+        // A blank change before a real one joins its hunk up to 2 * context lines away.
+        (
+            "1\n\n2\n3\n4\n5\nold\n",
+            "1\n2\n3\n4\n5\nnew\n",
+            "@@ -1,7 +1,6 @@\n 1\n-\n 2\n 3\n 4\n 5\n-old\n+new\n",
+            "***************\n*** 1,7 ****\n  1\n- \n  2\n  3\n  4\n  5\n! old\n--- 1,6 ----\n  1\n  2\n  3\n  4\n  5\n! new\n",
+        ),
+        // After a real change, it only joins when closer than the context size.
+        (
+            "old\n2\n3\n4\n\n5\n",
+            "new\n2\n3\n4\n5\n",
+            "@@ -1,4 +1,4 @@\n-old\n+new\n 2\n 3\n 4\n",
+            "***************\n*** 1,4 ****\n! old\n  2\n  3\n  4\n--- 1,4 ----\n! new\n  2\n  3\n  4\n",
+        ),
+        // A following real change takes it along, so the two hunks overlap.
+        (
+            "old\n2\n3\n4\n\n5\nold\n",
+            "new\n2\n3\n4\n5\nnew\n",
+            "@@ -1,4 +1,4 @@\n-old\n+new\n 2\n 3\n 4\n@@ -2,6 +2,5 @@\n 2\n 3\n 4\n-\n 5\n-old\n+new\n",
+            "***************\n*** 1,4 ****\n! old\n  2\n  3\n  4\n--- 1,4 ----\n! new\n  2\n  3\n  4\n***************\n*** 2,7 ****\n  2\n  3\n  4\n- \n  5\n! old\n--- 2,6 ----\n  2\n  3\n  4\n  5\n! new\n",
+        ),
+        // A last line that only gains its newline is a real change too.
+        (
+            "old\n2\n3\n4\nx",
+            "new\n2\n3\n4\nx\ny",
+            "@@ -1,5 +1,6 @@\n-old\n+new\n 2\n 3\n 4\n-x\n\\ No newline at end of file\n+x\n+y\n\\ No newline at end of file\n",
+            "***************\n*** 1,5 ****\n! old\n  2\n  3\n  4\n! x\n\\ No newline at end of file\n--- 1,6 ----\n! new\n  2\n  3\n  4\n! x\n! y\n\\ No newline at end of file\n",
+        ),
+        (
+            "old\n2\n3\n4\n\nx\n\n",
+            "new\n2\n3\n4\nx",
+            "@@ -1,7 +1,5 @@\n-old\n+new\n 2\n 3\n 4\n-\n-x\n-\n+x\n\\ No newline at end of file\n",
+            "***************\n*** 1,7 ****\n! old\n  2\n  3\n  4\n! \n! x\n! \n--- 1,5 ----\n! new\n  2\n  3\n  4\n! x\n\\ No newline at end of file\n",
+        ),
+    ] {
+        at.write("a", a);
+        at.write("b", b);
+        for (format, hunks) in [("-u", unified), ("-c", context)] {
+            ts.ucmd()
+                .args(&["-B", format, "a", "b"])
+                .fails_with_code(1)
+                .stdout_str_check(|s| s.splitn(3, '\n').nth(2) == Some(hunks));
+        }
+    }
+}
+
+#[test]
 fn ignore_blank_lines_ifdef() {
     let (at, ts) = at_and_ts!();
     at.write("a", "a\n\nb\n");
