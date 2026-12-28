@@ -1218,37 +1218,92 @@ fn ignore_matching_lines_keeps_ignored_changes_in_context(
 // context stops short of it, while one before it is shown up to twice the
 // context size away. The context of the two hunks may then overlap.
 #[rstest]
-#[case::before(1, "x\n2\n3\nk\n5\n", "X\n2\n3\nK\n5\n", &["@@ -1,5 +1,5 @@"])]
-#[case::too_far_before(1, "x\n2\n3\n4\nk\n6\n", "X\n2\n3\n4\nK\n6\n", &["@@ -4,3 +4,3 @@"])]
-#[case::after(2, "k\n2\nx\n4\n", "K\n2\nX\n4\n", &["@@ -1,4 +1,4 @@"])]
-#[case::too_far_after(1, "k\n2\nx\n4\n", "K\n2\nX\n4\n", &["@@ -1,2 +1,2 @@"])]
+#[case::before(
+    1,
+    "x\n2\n3\nk\n5\n",
+    "X\n2\n3\nK\n5\n",
+    &["@@ -1,5 +1,5 @@"],
+    &["*** 1,5 ****", "--- 1,5 ----"]
+)]
+#[case::too_far_before(
+    1,
+    "x\n2\n3\n4\nk\n6\n",
+    "X\n2\n3\n4\nK\n6\n",
+    &["@@ -4,3 +4,3 @@"],
+    &["*** 4,6 ****", "--- 4,6 ----"]
+)]
+#[case::after(
+    2,
+    "k\n2\nx\n4\n",
+    "K\n2\nX\n4\n",
+    &["@@ -1,4 +1,4 @@"],
+    &["*** 1,4 ****", "--- 1,4 ----"]
+)]
+#[case::too_far_after(
+    1,
+    "k\n2\nx\n4\n",
+    "K\n2\nX\n4\n",
+    &["@@ -1,2 +1,2 @@"],
+    &["*** 1,2 ****", "--- 1,2 ----"]
+)]
 #[case::overlap(
     1,
     "k\n2\nx\n4\nk\n",
     "K\n2\nX\n4\nK\n",
-    &["@@ -1,2 +1,2 @@", "@@ -2,4 +2,4 @@"]
+    &["@@ -1,2 +1,2 @@", "@@ -2,4 +2,4 @@"],
+    &["*** 1,2 ****", "--- 1,2 ----", "*** 2,5 ****", "--- 2,5 ----"]
 )]
-#[case::no_context(0, "x\n2\nk\n", "X\n2\nK\n", &["@@ -3 +3 @@"])]
-#[case::left_out_lines_still_count(1, "x\n2\n3\n4\nk\n", "2\n3\n4\nK\n", &["@@ -4,2 +3,2 @@"])]
-#[case::missing_newline(1, "x\n2\n3\n4\nk", "X\n2\n3\n4\nk\n", &["@@ -4,2 +4,2 @@"])]
-fn ignore_matching_lines_unified_hunks(
+#[case::no_context(
+    0,
+    "x\n2\nk\n",
+    "X\n2\nK\n",
+    &["@@ -3 +3 @@"],
+    &["*** 3 ****", "--- 3 ----"]
+)]
+#[case::left_out_lines_still_count(
+    1,
+    "x\n2\n3\n4\nk\n",
+    "2\n3\n4\nK\n",
+    &["@@ -4,2 +3,2 @@"],
+    &["*** 4,5 ****", "--- 3,4 ----"]
+)]
+#[case::missing_newline(
+    1,
+    "x\n2\n3\n4\nk",
+    "X\n2\n3\n4\nk\n",
+    &["@@ -4,2 +4,2 @@"],
+    &["*** 4,5 ****", "--- 4,5 ----"]
+)]
+fn ignore_matching_lines_hunks(
     #[case] context: usize,
     #[case] from: &str,
     #[case] to: &str,
-    #[case] expected: &[&str],
+    #[case] unified: &[&str],
+    #[case] context_format: &[&str],
 ) {
     let (at, ts) = at_and_ts!();
     at.write("a", from);
     at.write("b", to);
-    ts.ucmd()
-        .args(&["-I", "[xX]", &format!("-U{context}"), "a", "b"])
-        .fails_with_code(1)
-        .stdout_str_check(|s| {
-            let hunks: Vec<&str> = s.lines().filter(|line| line.starts_with("@@")).collect();
-            hunks == expected
-        });
+    for (option, expected) in [("-U", unified), ("-C", context_format)] {
+        ts.ucmd()
+            .args(&["-I", "[xX]", &format!("{option}{context}"), "a", "b"])
+            .fails_with_code(1)
+            .stdout_str_check(|s| {
+                // skip the two lines with the file names
+                let headers: Vec<&str> = s
+                    .lines()
+                    .skip(2)
+                    .filter(|line| {
+                        line.starts_with("@@") || line.ends_with(" ****") || line.ends_with(" ----")
+                    })
+                    .collect();
+                headers == expected
+            });
+    }
 }
 
+// GNU diff exits with 0 when every change is ignored, in all formats. The normal
+// format still exits with 1 here, see ignore_matching_lines_all_filtered.
 #[rstest]
 fn ignore_matching_lines_all_filtered_in_context_formats(
     #[values("-u", "-c")] format: &str,
