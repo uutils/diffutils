@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::iter::Peekable;
 use std::process::ExitCode;
-use std::{cmp, fs, io};
+use std::{fs, io};
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -322,37 +322,32 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut from = prepare_reader(&params.from, &params.skip_a, params)?;
     let mut to = prepare_reader(&params.to, &params.skip_b, params)?;
 
-    let mut offset_width = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
+    let limit = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
 
-    let a_size = regular_file_size(&params.from);
-    let b_size = regular_file_size(&params.to);
+    // How many bytes of a regular file there are to compare, up to the limit.
+    let bytes_to_compare = |path, skip: Option<SkipU64>| {
+        let size = regular_file_size(path)?;
+        Some(limit.min(size.saturating_sub(skip.unwrap_or(0))))
+    };
+    let a_size = bytes_to_compare(&params.from, params.skip_a);
+    let b_size = bytes_to_compare(&params.to, params.skip_b);
 
     // If the files have different sizes, we already know they are not identical. If we have not
     // been asked to show even the first difference, we can quit early.
     if let (Some(a_size), Some(b_size)) = (a_size, b_size) {
-        if params.quiet {
-            let remaining = |size: u64, skip: Option<SkipU64>| {
-                let remaining = size.saturating_sub(skip.unwrap_or(0));
-                params
-                    .max_bytes
-                    .map_or(remaining, |max_bytes| remaining.min(max_bytes))
-            };
-            if remaining(a_size, params.skip_a) != remaining(b_size, params.skip_b) {
-                return Ok(Cmp::Different);
-            }
+        if params.quiet && a_size != b_size {
+            return Ok(Cmp::Different);
         }
     }
 
     // Like GNU cmp, size the offset column from every operand that is a regular file, so that
     // standard input or a pipe on one side does not widen it to the u64::MAX width. The offsets
     // count from the end of the skipped bytes.
-    for (size, skip) in [(a_size, params.skip_a), (b_size, params.skip_b)] {
-        if let Some(size) = size {
-            let left = size.saturating_sub(skip.unwrap_or(0));
-            offset_width = cmp::min(left, offset_width);
-        }
-    }
-
+    let offset_width = [a_size, b_size]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(limit);
     let offset_width = 1 + offset_width.checked_ilog10().unwrap_or(1) as usize;
 
     // Capacity calc: at_byte width + 2 x 3-byte octal numbers + 2 x 4-byte value + 4 spaces
@@ -385,10 +380,7 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
             .fill_buf()
             .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.to, &e))?;
 
-        if params
-            .max_bytes
-            .is_some_and(|max_bytes| at_byte > max_bytes)
-        {
+        if params.max_bytes == Some(0) {
             break;
         }
 
