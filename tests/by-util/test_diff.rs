@@ -172,6 +172,26 @@ fn short_option_clusters() {
         .stderr_contains("unrecognized option '-qz'");
 }
 
+#[test]
+fn short_option_clusters_with_directories() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir_all("one/sub");
+    at.mkdir_all("two/sub");
+    at.write("one/sub/file", "ONE\ttwo\n");
+    at.write("two/sub/file", "one     two\n");
+    at.write("two/new", "new\n");
+
+    ts.ucmd()
+        .args(&["-rqiE", "one", "two"])
+        .fails_with_code(1)
+        .stdout_is("Only in two: new\n");
+
+    ts.ucmd()
+        .args(&["-ruNaiE", "one", "two"])
+        .fails_with_code(1)
+        .stdout_contains("@@ -0,0 +1 @@\n+new\n");
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).

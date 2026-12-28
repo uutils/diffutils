@@ -238,8 +238,14 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             .filter(|short| !short.is_empty() && short.bytes().all(|b| SHORT_OPTIONS.contains(&b)))
         {
             for option in short.bytes() {
-                apply_short_option(option, &mut params, &mut format, &mut context)
-                    .map_err(|error| usage_error(&params.executable, &error))?;
+                apply_short_option(
+                    option,
+                    &mut params,
+                    &mut format,
+                    &mut context,
+                    &mut show_c_function,
+                )
+                .map_err(|error| usage_error(&params.executable, &error))?;
             }
             continue;
         }
@@ -251,7 +257,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.brief = true;
             continue;
         }
-        if param == "-N" || param == "--new-file" {
+        if param == "--new-file" {
             params.missing_file = MissingFile::Empty;
             continue;
         }
@@ -292,7 +298,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.presume_output_tty = true;
             continue;
         }
-        if param == "-p" || param == "--show-c-function" {
+        if param == "--show-c-function" {
             show_c_function = true;
             push_pattern(
                 &mut params.function_line_patterns,
@@ -323,7 +329,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.no_dereference = true;
             continue;
         }
-        if param == "-i" || param == "--ignore-case" {
+        if param == "--ignore-case" {
             params.ignore_case = true;
             continue;
         }
@@ -348,11 +354,11 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             )?);
             continue;
         }
-        if param == "-r" || param == "--recursive" {
+        if param == "--recursive" {
             params.recursive = true;
             continue;
         }
-        if param == "-a" || param == "--text" {
+        if param == "--text" {
             params.text = true;
             continue;
         }
@@ -360,7 +366,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.expand_tabs = true;
             continue;
         }
-        if param == "-E" || param == "--ignore-tab-expansion" {
+        if param == "--ignore-tab-expansion" {
             params.ignore_tab_expansion = true;
             continue;
         }
@@ -638,21 +644,35 @@ fn set_format(format: &mut Option<Format>, requested: Format) -> Result<(), Stri
 }
 
 /// The short options that take no argument, and can be grouped.
-const SHORT_OPTIONS: &[u8] = b"ceqstuy";
+const SHORT_OPTIONS: &[u8] = b"aceEiNpqrstuy";
 
 fn apply_short_option(
     option: u8,
     params: &mut Params,
     format: &mut Option<Format>,
     context: &mut Option<usize>,
+    show_c_function: &mut bool,
 ) -> Result<(), String> {
     match option {
+        b'a' => params.text = true,
         b'c' => {
             set_format(format, Format::Context)?;
             *context = Some(largest_context(*context, None));
         }
         b'e' => set_format(format, Format::Ed)?,
+        b'E' => params.ignore_tab_expansion = true,
+        b'i' => params.ignore_case = true,
+        b'N' => params.missing_file = MissingFile::Empty,
+        b'p' => {
+            *show_c_function = true;
+            push_pattern(
+                &mut params.function_line_patterns,
+                C_FUNCTION_PATTERN,
+                &params.executable,
+            )?;
+        }
         b'q' => params.brief = true,
+        b'r' => params.recursive = true,
         b's' => params.report_identical_files = true,
         b't' => params.expand_tabs = true,
         b'u' => {
@@ -1187,6 +1207,7 @@ mod tests {
     #[rstest]
     #[case::show_c_function(&["-p"], Format::Context, &[C_FUNCTION_PATTERN])]
     #[case::show_c_function_unified(&["-u", "-p"], Format::Unified, &[C_FUNCTION_PATTERN])]
+    #[case::show_c_function_cluster(&["-up"], Format::Unified, &[C_FUNCTION_PATTERN])]
     #[case::several_patterns(
         &["-F", "^fn", "-Fx", "--show-function-line=^#", "-e"],
         Format::Ed,
