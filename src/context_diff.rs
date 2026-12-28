@@ -212,43 +212,6 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     results.push(mismatch);
     results.remove(0);
 
-    if results.is_empty() && expected_lines_count != actual_lines_count {
-        let mut mismatch = Mismatch::new(expected_lines.len(), actual_lines.len());
-        mismatch.ignored = false;
-        // empty diff and only expected lines has a missing line at end
-        if expected_lines_count != expected_lines.len() {
-            mismatch.expected.push(DiffLine::Change(
-                expected_lines
-                    .pop()
-                    .expect("can't be empty; produced by split()")
-                    .to_vec(),
-            ));
-            mismatch.expected_missing_nl = true;
-            mismatch.actual.push(DiffLine::Change(
-                actual_lines
-                    .pop()
-                    .expect("can't be empty; produced by split()")
-                    .to_vec(),
-            ));
-            results.push(mismatch);
-        } else if actual_lines_count != actual_lines.len() {
-            mismatch.expected.push(DiffLine::Change(
-                expected_lines
-                    .pop()
-                    .expect("can't be empty; produced by split()")
-                    .to_vec(),
-            ));
-            mismatch.actual.push(DiffLine::Change(
-                actual_lines
-                    .pop()
-                    .expect("can't be empty; produced by split()")
-                    .to_vec(),
-            ));
-            mismatch.actual_missing_nl = true;
-            results.push(mismatch);
-        }
-    }
-
     results.retain(|mismatch| !mismatch.ignored);
 
     // hunks with pure context lines get truncated to empty
