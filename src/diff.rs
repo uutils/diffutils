@@ -101,8 +101,8 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
 }
 
 /// Compares the files `params.from` and `params.to`, printing their
-/// differences. When the files differ, `header` is printed first unless only
-/// a brief report is requested.
+/// differences. `header` is printed first when the files differ, and always
+/// with side by side output, unless only a brief report is requested.
 pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     let maybe_report_identical_files = || {
         if params.report_identical_files {
@@ -227,8 +227,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             ifdef_differs = differs;
             res
         }
-        // Side by side output is streamed, unless a header may have to come
-        // first.
+        // Side by side output is streamed, or written together with the header
+        // if there is one.
         Format::SideBySide => {
             side_by_side_differs = if params.brief {
                 side_diff::diff(&from_content, &to_content, &mut io::sink(), params)
