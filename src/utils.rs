@@ -8,6 +8,7 @@ use crate::params::Params;
 use regex::Regex;
 use std::{
     borrow::Cow,
+    collections::VecDeque,
     ffi::{OsStr, OsString},
     io::Write,
 };
@@ -204,6 +205,63 @@ pub fn line_prefix<'a>(prefix: &'a [u8], line: &[u8], params: &Params) -> &'a [u
     } else {
         prefix
     }
+}
+
+/// Returns true if any line in the given iterator is not empty.
+///
+/// `-B`/`--ignore-blank-lines` ignores a hunk only when all of its lines are empty.
+pub fn has_non_blank_lines<I, T>(lines: I) -> bool
+where
+    I: IntoIterator<Item = T>,
+    T: AsRef<[u8]>,
+{
+    lines.into_iter().any(|l| !l.as_ref().is_empty())
+}
+
+/// Whether the change at `lines_since_mismatch` unchanged lines from the previous
+/// one opens a new context or unified hunk. If it joins the current hunk, only
+/// the lines the hunk does not have yet are left in `context_queue`.
+///
+/// Like GNU diff, a change joins the hunk when at most twice the context size of
+/// lines separates them, but one that `-B` ignores only when fewer than the
+/// context size do. `rest` starts at the change, `files` are the two inputs its
+/// lines are borrowed from.
+pub fn starts_new_hunk<T>(
+    context_queue: &mut VecDeque<T>,
+    lines_since_mismatch: usize,
+    rest: &[diff::Result<&ComparisonLine>],
+    files: [&[u8]; 2],
+    params: &Params,
+) -> bool {
+    let context_size = params.context_count;
+    // only the first line of a change, at or past the context size, needs a look ahead
+    let ignored_change = || {
+        let end = rest
+            .iter()
+            .position(|r| matches!(r, diff::Result::Both(..)))
+            .unwrap_or(rest.len());
+        // a common line only one file ends with a newline is part of the change
+        let unterminated = |line: &ComparisonLine, file: &[u8]| {
+            line.raw.as_ptr_range().end == file.as_ptr_range().end
+        };
+        let newline_change = matches!(rest.get(end), Some(diff::Result::Both(a, b))
+            if unterminated(a, files[0]) != unterminated(b, files[1]));
+        !newline_change
+            && !has_non_blank_lines(rest[..end].iter().filter_map(|r| match r {
+                diff::Result::Left(l) | diff::Result::Right(l) => Some(l.raw),
+                diff::Result::Both(..) => None,
+            }))
+    };
+    let new_hunk = lines_since_mismatch > 2 * context_size
+        || (params.ignore_blank_lines
+            && lines_since_mismatch > 0
+            && lines_since_mismatch >= context_size
+            && ignored_change());
+    if !new_hunk {
+        let pending = lines_since_mismatch.saturating_sub(context_size);
+        context_queue.drain(..context_queue.len() - pending);
+    }
+    new_hunk
 }
 
 /// Quotes a file name for the headers of the diff output: a name containing

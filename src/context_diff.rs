@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 use std::io::Write;
 
 use crate::params::Params;
-use crate::utils::{comparison_lines, do_write_line, line_prefix};
+use crate::utils::{
+    comparison_lines, do_write_line, has_non_blank_lines, line_prefix, starts_new_hunk,
+};
 use crate::utils::{
     get_modification_time, is_posix_locale, write_file_header, FunctionLineFinder, TimestampStyle,
 };
@@ -17,6 +19,15 @@ pub enum DiffLine {
     Context(Vec<u8>),
     Change(Vec<u8>),
     Add(Vec<u8>),
+}
+
+impl DiffLine {
+    fn changed_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Change(l) | Self::Add(l) => Some(l),
+            Self::Context(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -97,14 +108,11 @@ impl ChangeBlock {
 // Produces a diff between the expected output and actual output.
 fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let context_size = params.context_count;
-    let stop_early = params.brief;
+    let stop_early = params.brief && !params.ignore_blank_lines;
     let mut line_number_expected = 1;
     let mut line_number_actual = 1;
     let mut context_queue: VecDeque<(&[u8], &[u8])> = VecDeque::with_capacity(context_size);
-    // Like GNU diff, keep changes in one hunk while at most twice the context
-    // size of unchanged lines separates them.
-    let max_gap = 2 * context_size;
-    let mut lines_since_mismatch = max_gap + 1;
+    let mut lines_since_mismatch = 2 * context_size + 1;
     let mut results = Vec::new();
     let mut mismatch = Mismatch::new(0, 0);
 
@@ -126,10 +134,17 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
 
     let mut block: Option<ChangeBlock> = None;
 
-    for result in diff::slice(&expected_lines, &actual_lines) {
+    let changes = diff::slice(&expected_lines, &actual_lines);
+    for (index, result) in changes.iter().cloned().enumerate() {
         match result {
             diff::Result::Left(str) => {
-                if lines_since_mismatch > max_gap {
+                if starts_new_hunk(
+                    &mut context_queue,
+                    lines_since_mismatch,
+                    &changes[index..],
+                    [expected, actual],
+                    params,
+                ) {
                     results.push(mismatch);
                     mismatch = Mismatch::new(
                         line_number_expected - context_queue.len(),
@@ -151,7 +166,13 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 lines_since_mismatch = 0;
             }
             diff::Result::Right(str) => {
-                if lines_since_mismatch > max_gap {
+                if starts_new_hunk(
+                    &mut context_queue,
+                    lines_since_mismatch,
+                    &changes[index..],
+                    [expected, actual],
+                    params,
+                ) {
                     results.push(mismatch);
                     mismatch = Mismatch::new(
                         line_number_expected - context_queue.len(),
@@ -187,7 +208,13 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                         mismatch.actual_missing_nl = true;
                     }
                 } else if line_number_actual > actual_lines_count {
-                    if lines_since_mismatch > max_gap {
+                    if starts_new_hunk(
+                        &mut context_queue,
+                        lines_since_mismatch,
+                        &changes[index..],
+                        [expected, actual],
+                        params,
+                    ) {
                         results.push(mismatch);
                         mismatch = Mismatch::new(
                             line_number_expected - context_queue.len(),
@@ -204,7 +231,13 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                     mismatch.actual_missing_nl = true;
                     lines_since_mismatch = 0;
                 } else if line_number_expected > expected_lines_count {
-                    if lines_since_mismatch > max_gap {
+                    if starts_new_hunk(
+                        &mut context_queue,
+                        lines_since_mismatch,
+                        &changes[index..],
+                        [expected, actual],
+                        params,
+                    ) {
                         results.push(mismatch);
                         mismatch = Mismatch::new(
                             line_number_expected - context_queue.len(),
@@ -223,14 +256,15 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 } else {
                     ChangeBlock::close(&mut block, &mut mismatch);
                     debug_assert!(context_queue.len() <= context_size);
-                    if context_queue.len() >= context_size {
-                        let _ = context_queue.pop_front();
+                    if context_size > 0 {
+                        if context_queue.len() >= context_size {
+                            let _ = context_queue.pop_front();
+                        }
+                        context_queue.push_back((str1.raw, str2.raw));
                     }
                     if lines_since_mismatch < context_size {
                         mismatch.expected.push(DiffLine::Context(str1.to_vec()));
                         mismatch.actual.push(DiffLine::Context(str2.to_vec()));
-                    } else if context_size > 0 {
-                        context_queue.push_back((str1.raw, str2.raw));
                     }
                     lines_since_mismatch += 1;
                 }
@@ -334,7 +368,17 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<u8> {
         params.to_label.as_deref(),
         &to_modified_time,
     );
-    let diff_results = make_diff(expected, actual, params);
+    let mut diff_results = make_diff(expected, actual, params);
+    if params.ignore_blank_lines {
+        diff_results.retain(|m| {
+            has_non_blank_lines(
+                m.expected
+                    .iter()
+                    .filter_map(DiffLine::changed_bytes)
+                    .chain(m.actual.iter().filter_map(DiffLine::changed_bytes)),
+            )
+        });
+    }
     if diff_results.is_empty() {
         return Vec::new();
     }
