@@ -430,6 +430,18 @@ pub fn get_modification_time(file_path: &str, style: TimestampStyle, missing: bo
     zoned.strftime(format).to_string()
 }
 
+/// Reads a file, or standard input if it is named `-`.
+pub fn read_file_contents(filepath: &OsString) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+
+    if filepath == "-" {
+        let mut content = Vec::new();
+        std::io::stdin().read_to_end(&mut content).and(Ok(content))
+    } else {
+        std::fs::read(filepath)
+    }
+}
+
 pub fn format_failure_to_read_input_file(
     executable: &OsString,
     filepath: &OsString,

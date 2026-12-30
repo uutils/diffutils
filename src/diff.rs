@@ -5,12 +5,11 @@
 
 use crate::color::{colorize, ColorWhen, Palette, PaletteError};
 use crate::params::{parse_params, Format, MissingFile, Params};
-use crate::utils::{report_failure_to_read_input_file, strip_trailing_cr};
+use crate::utils::{read_file_contents, report_failure_to_read_input_file, strip_trailing_cr};
 use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
 use std::env::ArgsOs;
 use std::ffi::OsString;
-use std::fs;
-use std::io::{self, stdout, IsTerminal, Read, Write};
+use std::io::{self, stdout, IsTerminal, Write};
 use std::iter::Peekable;
 use std::path::Path;
 use std::process::ExitCode;
@@ -119,14 +118,6 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     }
 
     // read files
-    fn read_file_contents(filepath: &OsString) -> io::Result<Vec<u8>> {
-        if filepath == "-" {
-            let mut content = Vec::new();
-            io::stdin().read_to_end(&mut content).and(Ok(content))
-        } else {
-            fs::read(filepath)
-        }
-    }
     let mut io_error = false;
     let mut from_missing = false;
     let mut to_missing = false;
@@ -387,7 +378,7 @@ fn stdin_is_directory() -> bool {
         .as_fd()
         .try_clone_to_owned()
         .ok()
-        .and_then(|fd| fs::File::from(fd).metadata().ok())
+        .and_then(|fd| std::fs::File::from(fd).metadata().ok())
         .is_some_and(|metadata| metadata.is_dir())
 }
 
