@@ -250,6 +250,7 @@ fn push_output<T: Write>(
     left_ln: &[u8],
     right_ln: &[u8],
     symbol: u8,
+    is_last_row: bool,
     output: &mut T,
     config: &Config,
 ) -> std::io::Result<()> {
@@ -262,9 +263,8 @@ fn push_output<T: Write>(
     let half_width = config.sdiff_half_width;
     let column_two_offset = config.sdiff_column_two_offset;
     let separator_pos = config.separator_pos;
-    // The row ends with a newline unless neither side has one (a last line
-    // without a trailing newline).
-    let put_new_line = left_ln.ends_with(b"\n") || right_ln.ends_with(b"\n");
+    // Only the last row may end without a newline, when neither side has one.
+    let put_new_line = !is_last_row || left_ln.ends_with(b"\n") || right_ln.ends_with(b"\n");
 
     process_half_line(
         left_ln,
@@ -343,16 +343,17 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
-    for result in diff::slice(&left_lines, &right_lines) {
-        match result {
-            Result::Left(left_ln) => push_output(left_ln.raw, b"", b'<', output, &config).unwrap(),
-            Result::Right(right_ln) => {
-                push_output(b"", right_ln.raw, b'>', output, &config).unwrap()
-            }
-            Result::Both(left_ln, right_ln) => {
-                push_output(left_ln.raw, right_ln.raw, b' ', output, &config).unwrap()
-            }
-        }
+    let mut results = diff::slice(&left_lines, &right_lines)
+        .into_iter()
+        .peekable();
+    while let Some(result) = results.next() {
+        let (left_ln, right_ln, symbol) = match result {
+            Result::Left(left_ln) => (left_ln.raw, &b""[..], b'<'),
+            Result::Right(right_ln) => (&b""[..], right_ln.raw, b'>'),
+            Result::Both(left_ln, right_ln) => (left_ln.raw, right_ln.raw, b' '),
+        };
+        let is_last_row = results.peek().is_none();
+        push_output(left_ln, right_ln, symbol, is_last_row, output, &config).unwrap();
     }
 
     vec![]
@@ -364,6 +365,14 @@ mod tests {
 
     use super::*;
     use rstest::rstest;
+
+    // Lines read from a file keep their trailing newline.
+    fn terminated(text: &str) -> String {
+        match text {
+            "" => String::new(),
+            _ => format!("{text}\n"),
+        }
+    }
 
     mod format_tabs_and_spaces {
         use super::*;
@@ -606,16 +615,12 @@ mod tests {
                 expanded,
                 ..Config::default()
             };
-            // Lines read from a file keep their trailing newline.
-            let terminated = |line: &str| match line {
-                "" => String::new(),
-                _ => format!("{line}\n"),
-            };
             let mut buf = vec![];
             push_output(
                 terminated(left_ln).as_bytes(),
                 terminated(right_ln).as_bytes(),
                 symbol,
+                true,
                 &mut buf,
                 &config,
             )
@@ -636,7 +641,8 @@ mod tests {
             #[case] expected: &str,
         ) {
             let mut buf = vec![];
-            push_output(left_ln, right_ln, symbol, &mut buf, &Config::default()).unwrap();
+            let config = Config::default();
+            push_output(left_ln, right_ln, symbol, true, &mut buf, &config).unwrap();
             assert_eq!(buf, expected.as_bytes());
         }
     }
@@ -728,11 +734,6 @@ mod tests {
             #[case] words: &[(&str, usize)],
         ) {
             let params = generate_params();
-            // Files keep the trailing newline of their last line.
-            let terminated = |file: &str| match file {
-                "" => String::new(),
-                _ => format!("{file}\n"),
-            };
             let mut output = vec![];
             diff(
                 terminated(from_file).as_bytes(),
