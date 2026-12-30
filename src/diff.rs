@@ -104,11 +104,11 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         let mut content = Vec::new();
         if filepath == "-" {
             io::stdin().read_to_end(&mut content)?;
-            Ok((content, stdin_binary_probe_len()))
+            Ok((content, binary_probe_len(stdin_metadata())))
         } else {
             let mut file = fs::File::open(filepath)?;
             file.read_to_end(&mut content)?;
-            Ok((content, binary_probe_len(&file)))
+            Ok((content, binary_probe_len(file.metadata().ok())))
         }
     }
     let mut io_error = false;
@@ -329,34 +329,30 @@ fn is_binary(content: &[u8], probe_len: usize) -> bool {
 /// Only the first block of a file, as large as its preferred I/O size
 /// (`st_blksize`), decides whether it is binary.
 #[cfg(unix)]
-fn binary_probe_len(file: &fs::File) -> usize {
+fn binary_probe_len(metadata: Option<fs::Metadata>) -> usize {
     use std::os::unix::fs::MetadataExt;
-    file.metadata()
-        .ok()
+    metadata
         .and_then(|metadata| usize::try_from(metadata.blksize()).ok())
         .filter(|&len| len > 0)
         .unwrap_or(DEFAULT_BINARY_PROBE_LEN)
 }
 
 #[cfg(not(unix))]
-fn binary_probe_len(_file: &fs::File) -> usize {
+fn binary_probe_len(_metadata: Option<fs::Metadata>) -> usize {
     DEFAULT_BINARY_PROBE_LEN
 }
 
+/// Metadata of the file standard input is open on.
 #[cfg(unix)]
-fn stdin_binary_probe_len() -> usize {
+fn stdin_metadata() -> Option<fs::Metadata> {
     use std::os::fd::AsFd;
-    io::stdin()
-        .as_fd()
-        .try_clone_to_owned()
-        .map_or(DEFAULT_BINARY_PROBE_LEN, |fd| {
-            binary_probe_len(&fs::File::from(fd))
-        })
+    let fd = io::stdin().as_fd().try_clone_to_owned().ok()?;
+    fs::File::from(fd).metadata().ok()
 }
 
 #[cfg(not(unix))]
-fn stdin_binary_probe_len() -> usize {
-    DEFAULT_BINARY_PROBE_LEN
+fn stdin_metadata() -> Option<fs::Metadata> {
+    None
 }
 
 /// Print the one-line summary used instead of the differences, `kind` naming
@@ -376,14 +372,7 @@ fn print_files_differ(kind: &str, params: &Params) {
 /// itself where it links to the open file, as with Linux procfs.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn stdin_directory_entry(other: &OsString) -> Option<OsString> {
-    use std::os::fd::AsFd;
-
-    let stdin_is_dir = io::stdin()
-        .as_fd()
-        .try_clone_to_owned()
-        .ok()
-        .and_then(|fd| fs::File::from(fd).metadata().ok())
-        .is_some_and(|metadata| metadata.is_dir());
+    let stdin_is_dir = stdin_metadata().is_some_and(|metadata| metadata.is_dir());
     let other = Path::new(other);
     if !stdin_is_dir || other.is_dir() {
         return None;

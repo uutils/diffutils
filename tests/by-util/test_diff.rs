@@ -389,6 +389,19 @@ fn binary_detection_reads_first_block() {
         .args(&["early_nul", "text"])
         .fails_with_code(1)
         .stdout_only("Binary files early_nul and text differ\n");
+
+    // The same goes for a file read from standard input
+    let result = ts
+        .ucmd()
+        .args(&["-", "text"])
+        .set_stdin(File::open(at.plus("late_nul")).unwrap())
+        .fails_with_code(1);
+    assert!(result.stdout_str().starts_with(&format!("{line}c{line}\n")));
+    ts.ucmd()
+        .args(&["-", "text"])
+        .set_stdin(File::open(at.plus("early_nul")).unwrap())
+        .fails_with_code(1)
+        .stdout_only("Binary files - and text differ\n");
 }
 
 #[test]
