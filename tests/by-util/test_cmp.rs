@@ -145,20 +145,18 @@ fn cmp_equal_files() {
 // With different skips the same file is compared against itself shifted, so
 // it can differ; with equal skips it is still equal.
 #[rstest]
-#[case::different_skips(&["-i", "2:3"], 1)]
-#[case::positional_skips(&["2", "3"], 1)]
-#[case::equal_skips(&["-i", "2:2"], 0)]
-fn cmp_same_file_with_skips(#[case] extra: &[&str], #[case] code: i32) {
+#[case::different_skips(&["-i", "2:3", "f", "f"], 1, "f f differ: char 1, line 1\n")]
+#[case::positional_skips(&["f", "f", "2", "3"], 1, "f f differ: char 1, line 1\n")]
+#[case::equal_skips(&["-i", "2:2", "f", "f"], 0, "")]
+fn cmp_same_file_with_skips(#[case] args: &[&str], #[case] code: i32, #[case] expected: &str) {
     let (at, ts) = at_and_ts!();
     at.write("f", "abcdef\n");
 
-    let mut cmd = ts.ucmd();
-    if extra[0] == "-i" {
-        cmd.args(extra).args(&["f", "f"]);
-    } else {
-        cmd.args(&["f", "f"]).args(extra);
-    }
-    cmd.run().code_is(code);
+    ts.ucmd()
+        .args(args)
+        .run()
+        .code_is(code)
+        .stdout_only(expected);
 }
 
 // `- -` reads one stream, so GNU cmp reports it equal whatever the skips.
