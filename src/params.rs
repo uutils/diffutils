@@ -208,10 +208,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             b"-D",
             b"--ifdef",
         )? {
-            if format.is_some() && format != Some(Format::Ifdef) {
-                return Err(conflicting_output_style(&params.executable));
-            }
-            format = Some(Format::Ifdef);
+            set_format(&mut format, Format::Ifdef, &params.executable)?;
             params.ifdef_name = Some(name);
             continue;
         }
@@ -244,8 +241,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                     &mut format,
                     &mut context,
                     &mut show_c_function,
-                )
-                .map_err(|error| usage_error(&params.executable, &error))?;
+                )?;
             }
             continue;
         }
@@ -299,12 +295,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if param == "--show-c-function" {
-            show_c_function = true;
-            push_pattern(
-                &mut params.function_line_patterns,
-                C_FUNCTION_PATTERN,
-                &params.executable,
-            )?;
+            enable_show_c_function(&mut params, &mut show_c_function)?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-F"), "--show-function-line") {
@@ -375,18 +366,15 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if param == "--normal" {
-            set_format(&mut format, Format::Normal)
-                .map_err(|error| usage_error(&params.executable, &error))?;
+            set_format(&mut format, Format::Normal, &params.executable)?;
             continue;
         }
         if param == "--ed" {
-            set_format(&mut format, Format::Ed)
-                .map_err(|error| usage_error(&params.executable, &error))?;
+            set_format(&mut format, Format::Ed, &params.executable)?;
             continue;
         }
         if param == "--side-by-side" {
-            set_format(&mut format, Format::SideBySide)
-                .map_err(|error| usage_error(&params.executable, &error))?;
+            set_format(&mut format, Format::SideBySide, &params.executable)?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-W"), "--width") {
@@ -413,37 +401,21 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             };
             continue;
         }
-        match match_context_diff_params(&param, next_param, &mut format) {
-            Ok(DiffStyleMatch {
-                is_match,
-                context_count,
-                next_param_consumed,
-            }) => {
-                if is_match {
-                    context = Some(largest_context(context, context_count));
-                    if next_param_consumed {
-                        opts.next();
-                    }
-                    continue;
-                }
+        let style = match_context_diff_params(&param, next_param, &mut format, &params.executable)?;
+        if style.is_match {
+            context = Some(largest_context(context, style.context_count));
+            if style.next_param_consumed {
+                opts.next();
             }
-            Err(error) => return Err(usage_error(&params.executable, &error)),
+            continue;
         }
-        match match_unified_diff_params(&param, next_param, &mut format) {
-            Ok(DiffStyleMatch {
-                is_match,
-                context_count,
-                next_param_consumed,
-            }) => {
-                if is_match {
-                    context = Some(largest_context(context, context_count));
-                    if next_param_consumed {
-                        opts.next();
-                    }
-                    continue;
-                }
+        let style = match_unified_diff_params(&param, next_param, &mut format, &params.executable)?;
+        if style.is_match {
+            context = Some(largest_context(context, style.context_count));
+            if style.next_param_consumed {
+                opts.next();
             }
-            Err(error) => return Err(usage_error(&params.executable, &error)),
+            continue;
         }
         if param.to_string_lossy().starts_with('-') {
             let message = format!("unrecognized option '{}'", param.to_string_lossy());
@@ -635,12 +607,25 @@ fn largest_context(current: Option<usize>, given: Option<usize>) -> usize {
     current.map_or(given, |current| current.max(given))
 }
 
-fn set_format(format: &mut Option<Format>, requested: Format) -> Result<(), String> {
+fn set_format(
+    format: &mut Option<Format>,
+    requested: Format,
+    executable: &OsStr,
+) -> Result<(), String> {
     if format.is_some() && *format != Some(requested) {
-        return Err("conflicting output style options".to_string());
+        return Err(conflicting_output_style(executable));
     }
     *format = Some(requested);
     Ok(())
+}
+
+fn enable_show_c_function(params: &mut Params, show_c_function: &mut bool) -> Result<(), String> {
+    *show_c_function = true;
+    push_pattern(
+        &mut params.function_line_patterns,
+        C_FUNCTION_PATTERN,
+        &params.executable,
+    )
 }
 
 /// The short options that take no argument, and can be grouped.
@@ -656,30 +641,23 @@ fn apply_short_option(
     match option {
         b'a' => params.text = true,
         b'c' => {
-            set_format(format, Format::Context)?;
+            set_format(format, Format::Context, &params.executable)?;
             *context = Some(largest_context(*context, None));
         }
-        b'e' => set_format(format, Format::Ed)?,
+        b'e' => set_format(format, Format::Ed, &params.executable)?,
         b'E' => params.ignore_tab_expansion = true,
         b'i' => params.ignore_case = true,
         b'N' => params.missing_file = MissingFile::Empty,
-        b'p' => {
-            *show_c_function = true;
-            push_pattern(
-                &mut params.function_line_patterns,
-                C_FUNCTION_PATTERN,
-                &params.executable,
-            )?;
-        }
+        b'p' => enable_show_c_function(params, show_c_function)?,
         b'q' => params.brief = true,
         b'r' => params.recursive = true,
         b's' => params.report_identical_files = true,
         b't' => params.expand_tabs = true,
         b'u' => {
-            set_format(format, Format::Unified)?;
+            set_format(format, Format::Unified, &params.executable)?;
             *context = Some(largest_context(*context, None));
         }
-        b'y' => set_format(format, Format::SideBySide)?,
+        b'y' => set_format(format, Format::SideBySide, &params.executable)?,
         // Callers only pass bytes of SHORT_OPTIONS.
         _ => unreachable!("not a short option: {}", char::from(option)),
     }
@@ -696,6 +674,7 @@ fn match_context_diff_params(
     param: &OsString,
     next_param: Option<&OsString>,
     format: &mut Option<Format>,
+    executable: &OsStr,
 ) -> Result<DiffStyleMatch, String> {
     const CONTEXT_RE: &str = r"^(-[cC](?<num1>\d*)|--context(=(?<num2>\d*))?|-(?<num3>\d+)c)$";
     let regex = Regex::new(CONTEXT_RE).unwrap();
@@ -703,7 +682,7 @@ fn match_context_diff_params(
     let mut context_count = None;
     let mut next_param_consumed = false;
     if is_match {
-        set_format(format, Format::Context)?;
+        set_format(format, Format::Context, executable)?;
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
             .name("num1")
@@ -722,7 +701,10 @@ fn match_context_diff_params(
                         context_count = Some(context_size);
                         next_param_consumed = true;
                     }
-                    Err(_) => return Err(format!("invalid context length '{size_str}'")),
+                    Err(_) => {
+                        let message = format!("invalid context length '{size_str}'");
+                        return Err(usage_error(executable, &message));
+                    }
                 }
             }
         }
@@ -738,6 +720,7 @@ fn match_unified_diff_params(
     param: &OsString,
     next_param: Option<&OsString>,
     format: &mut Option<Format>,
+    executable: &OsStr,
 ) -> Result<DiffStyleMatch, String> {
     const UNIFIED_RE: &str = r"^(-[uU](?<num1>\d*)|--unified(=(?<num2>\d*))?|-(?<num3>\d+)u)$";
     let regex = Regex::new(UNIFIED_RE).unwrap();
@@ -745,7 +728,7 @@ fn match_unified_diff_params(
     let mut context_count = None;
     let mut next_param_consumed = false;
     if is_match {
-        set_format(format, Format::Unified)?;
+        set_format(format, Format::Unified, executable)?;
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
             .name("num1")
@@ -764,7 +747,10 @@ fn match_unified_diff_params(
                         context_count = Some(context_size);
                         next_param_consumed = true;
                     }
-                    Err(_) => return Err(format!("invalid context length '{size_str}'")),
+                    Err(_) => {
+                        let message = format!("invalid context length '{size_str}'");
+                        return Err(usage_error(executable, &message));
+                    }
                 }
             }
         }

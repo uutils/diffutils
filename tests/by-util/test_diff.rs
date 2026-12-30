@@ -186,10 +186,14 @@ fn short_option_clusters_with_directories() {
         .fails_with_code(1)
         .stdout_is("Only in two: new\n");
 
+    at.write("one/nul", "a\0\n");
+    at.write("two/nul", "b\0\n");
     ts.ucmd()
         .args(&["-ruNaiE", "one", "two"])
         .fails_with_code(1)
-        .stdout_contains("@@ -0,0 +1 @@\n+new\n");
+        .stdout_contains("@@ -0,0 +1 @@\n+new\n")
+        .stdout_contains("@@ -1 +1 @@\n-a\0\n+b\0\n")
+        .stdout_does_not_contain("file");
 }
 
 // An ed script cannot say that a newline is missing, so `-e` writes the
