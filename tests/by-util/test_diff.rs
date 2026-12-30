@@ -974,11 +974,16 @@ fn sdiff_gutter_marker_column(#[case] options: &[&str], #[case] expected: &str) 
         .stdout_is(expected);
 }
 
-// A last line without a trailing newline is printed without one when neither
-// side has it; a newline ends the row as soon as one side has it.
+// The last row ends without a newline when neither side has one; every other
+// row is terminated, even if it holds an unterminated line.
 #[rstest]
 #[case::added("a\n", "a\nb", "a\t\t\t\t\t\t\t\ta\n\t\t\t\t\t\t\t      >\tb")]
 #[case::deleted("a\nb", "a\n", "a\t\t\t\t\t\t\t\ta\nb\t\t\t\t\t\t\t      <")]
+#[case::followed_by_another_row(
+    "a\nb",
+    "a\nc\n",
+    "a\t\t\t\t\t\t\t\ta\nb\t\t\t\t\t\t\t      <\n\t\t\t\t\t\t\t      >\tc\n"
+)]
 fn sdiff_last_line_without_newline(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
     let (at, ts) = at_and_ts!();
     at.write("file1", old);
