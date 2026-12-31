@@ -1190,14 +1190,18 @@ fn ignore_matching_lines_invalid_re() {
         .stderr_contains("'\\': Trailing backslash");
 }
 
-#[test]
-fn ignore_matching_lines_all_filtered() {
+// GNU diff exits with 0 when every change is ignored, in all formats.
+#[rstest]
+fn ignore_matching_lines_all_filtered(
+    #[values("--normal", "-u", "-c")] format: &str,
+    #[values("-a", "-q")] report: &str,
+) {
     let (at, ts) = at_and_ts!();
     at.write("a", "1a\n2\n3a\n");
     at.write("b", "1b\n2\n3b\n");
     ts.ucmd()
-        .args(&["-I", "1", "-I", "3", "a", "b"])
-        .fails_with_code(1)
+        .args(&[format, report, "-I", "1", "-I", "3", "a", "b"])
+        .succeeds()
         .no_stdout();
 }
 
@@ -1222,7 +1226,7 @@ fn ignore_matching_lines_pure_add() {
     at.write("b", "1\n2\n3x\n");
     ts.ucmd()
         .args(&["-I", "3x", "a", "b"])
-        .fails_with_code(1)
+        .succeeds()
         .no_stdout();
 }
 
@@ -1233,17 +1237,18 @@ fn ignore_matching_lines_pure_delete() {
     at.write("b", "1\n2\n");
     ts.ucmd()
         .args(&["-I", "3x", "a", "b"])
-        .fails_with_code(1)
+        .succeeds()
         .no_stdout();
 }
 
+// The first change is ignored, the second one is not.
 #[test]
-fn ignore_matching_lines_all_filtered_brief() {
+fn ignore_matching_lines_brief() {
     let (at, ts) = at_and_ts!();
     at.write("a", "1a\n2\n3a\n");
     at.write("b", "1b\n2\n3b\n");
     ts.ucmd()
-        .args(&["-q", "-I", "1", "-I", "3", "a", "b"])
+        .args(&["-q", "-I", "1", "a", "b"])
         .fails_with_code(1)
         .stdout_is("Files a and b differ\n");
 }
@@ -1367,22 +1372,6 @@ fn ignore_matching_lines_hunks(
                 headers == expected
             });
     }
-}
-
-// GNU diff exits with 0 when every change is ignored, in all formats. The normal
-// format still exits with 1 here, see ignore_matching_lines_all_filtered.
-#[rstest]
-fn ignore_matching_lines_all_filtered_in_context_formats(
-    #[values("-u", "-c")] format: &str,
-    #[values("-a", "-q")] report: &str,
-) {
-    let (at, ts) = at_and_ts!();
-    at.write("a", "1a\n2\n3a\n");
-    at.write("b", "1b\n2\n3b\n");
-    ts.ucmd()
-        .args(&[format, report, "-I", "1", "-I", "3", "a", "b"])
-        .succeeds()
-        .no_stdout();
 }
 
 // A function line is cut at 40 bytes, even inside a multi-byte character.
