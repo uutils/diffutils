@@ -50,12 +50,14 @@ fn no_differences_side_by_side() {
 
 // A deleted line and an added line in the same change share one row marked
 // '|'; the lines left over keep '<' or '>'. A missing newline at the end of
-// the right line gives '/', and of the left line alone '\'.
+// the right line alone gives '/', and of the left line alone '\'. When both
+// lines lack it, the marker stays '|' and the row has no newline either.
 #[rstest]
 #[case::more_deleted("b1\nb2\nb3\n", "X\n", "b1\t\t   |\tX\nb2\t\t   <\nb3\t\t   <\n")]
 #[case::more_added("X\n", "b1\nb2\n", "X\t\t   |\tb1\n\t\t   >\tb2\n")]
 #[case::left_lacks_newline("p", "q\n", "p\t\t   \\\tq\n")]
 #[case::right_lacks_newline("p\n", "q", "p\t\t   /\tq\n")]
+#[case::both_lack_newline("p", "q", "p\t\t   |\tq")]
 fn side_by_side_changed_lines(#[case] left: &str, #[case] right: &str, #[case] expected: &str) {
     let (at, ts) = at_and_ts!();
     at.write("file1", left);

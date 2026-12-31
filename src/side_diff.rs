@@ -314,12 +314,12 @@ fn flush_changes<T: Write>(
         let left_ln = deleted.get(row).copied().unwrap_or_default();
         let right_ln = added.get(row).copied().unwrap_or_default();
         let marker = if row < paired {
-            // '/' when the right line lacks a trailing newline, else '\\' when only the
+            // '/' when only the right line lacks a trailing newline, '\\' when only the
             // left one does.
             match (left_ln.ends_with(b"\n"), right_ln.ends_with(b"\n")) {
-                (_, false) => b'/',
+                (true, false) => b'/',
                 (false, true) => b'\\',
-                (true, true) => b'|',
+                _ => b'|',
             }
         } else if right_ln.is_empty() {
             b'<'
