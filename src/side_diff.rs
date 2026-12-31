@@ -250,6 +250,7 @@ fn push_output<T: Write>(
     left_ln: &[u8],
     right_ln: &[u8],
     symbol: u8,
+    is_last_row: bool,
     output: &mut T,
     config: &Config,
 ) -> std::io::Result<()> {
@@ -262,6 +263,9 @@ fn push_output<T: Write>(
     let half_width = config.sdiff_half_width;
     let column_two_offset = config.sdiff_column_two_offset;
     let separator_pos = config.separator_pos;
+    // Only the last row may end without a newline, when neither side has one.
+    let put_new_line = !is_last_row || left_ln.ends_with(b"\n") || right_ln.ends_with(b"\n");
+
     process_half_line(
         left_ln,
         half_width,
@@ -290,7 +294,9 @@ fn push_output<T: Write>(
         output,
     )?;
 
-    writeln!(output)?;
+    if put_new_line {
+        writeln!(output)?;
+    }
 
     Ok(())
 }
@@ -298,24 +304,30 @@ fn push_output<T: Write>(
 fn flush_changes<T: Write>(
     deleted: &mut Vec<&[u8]>,
     added: &mut Vec<&[u8]>,
+    ends_output: bool,
     output: &mut T,
     config: &Config,
 ) {
     let paired = deleted.len().min(added.len());
-    for (left_ln, right_ln) in deleted.iter().zip(added.iter()) {
-        // '/' when the right line lacks a trailing newline, else '\\' when only the left one does.
-        let marker = match (left_ln.ends_with(b"\n"), right_ln.ends_with(b"\n")) {
-            (_, false) => b'/',
-            (false, true) => b'\\',
-            (true, true) => b'|',
+    let rows = deleted.len().max(added.len());
+    for row in 0..rows {
+        let left_ln = deleted.get(row).copied().unwrap_or_default();
+        let right_ln = added.get(row).copied().unwrap_or_default();
+        let marker = if row < paired {
+            // '/' when the right line lacks a trailing newline, else '\\' when only the
+            // left one does.
+            match (left_ln.ends_with(b"\n"), right_ln.ends_with(b"\n")) {
+                (_, false) => b'/',
+                (false, true) => b'\\',
+                (true, true) => b'|',
+            }
+        } else if right_ln.is_empty() {
+            b'<'
+        } else {
+            b'>'
         };
-        push_output(left_ln, right_ln, marker, output, config).unwrap();
-    }
-    for left_ln in &deleted[paired..] {
-        push_output(left_ln, b"", b'<', output, config).unwrap();
-    }
-    for right_ln in &added[paired..] {
-        push_output(b"", right_ln, b'>', output, config).unwrap();
+        let is_last_row = ends_output && row + 1 == rows;
+        push_output(left_ln, right_ln, marker, is_last_row, output, config).unwrap();
     }
     deleted.clear();
     added.clear();
@@ -352,17 +364,29 @@ pub fn diff<T: Write>(
     // marker, followed by the unpaired lines with '<' or '>'.
     let mut deleted: Vec<&[u8]> = Vec::new();
     let mut added: Vec<&[u8]> = Vec::new();
-    for result in diff::slice(&left_lines, &right_lines) {
+    let mut results = diff::slice(&left_lines, &right_lines)
+        .into_iter()
+        .peekable();
+    while let Some(result) = results.next() {
         match result {
             Result::Left(left_ln) => deleted.push(left_ln.raw),
             Result::Right(right_ln) => added.push(right_ln.raw),
             Result::Both(left_ln, right_ln) => {
-                flush_changes(&mut deleted, &mut added, output, &config);
-                push_output(left_ln.raw, right_ln.raw, b' ', output, &config).unwrap()
+                flush_changes(&mut deleted, &mut added, false, output, &config);
+                let is_last_row = results.peek().is_none();
+                push_output(
+                    left_ln.raw,
+                    right_ln.raw,
+                    b' ',
+                    is_last_row,
+                    output,
+                    &config,
+                )
+                .unwrap()
             }
         }
     }
-    flush_changes(&mut deleted, &mut added, output, &config);
+    flush_changes(&mut deleted, &mut added, true, output, &config);
 
     vec![]
 }
@@ -625,13 +649,32 @@ mod tests {
             };
             let mut buf = vec![];
             push_output(
-                left_ln.as_bytes(),
-                right_ln.as_bytes(),
+                terminated(left_ln).as_bytes(),
+                terminated(right_ln).as_bytes(),
                 symbol,
+                true,
                 &mut buf,
                 &config,
             )
             .unwrap();
+            assert_eq!(buf, expected.as_bytes());
+        }
+
+        #[rstest]
+        #[case::added_without_newline(b"", b"bar", b'>', "\t\t\t\t\t\t\t      >\tbar")]
+        #[case::deleted_without_newline(b"bar", b"", b'<', "bar\t\t\t\t\t\t\t      <")]
+        #[case::equal_without_newline(b"bar", b"bar", b' ', "bar\t\t\t\t\t\t\t\tbar")]
+        #[case::only_left_terminated(b"bar\n", b"bar", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        #[case::only_right_terminated(b"bar", b"bar\n", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        fn output_without_trailing_newline(
+            #[case] left_ln: &[u8],
+            #[case] right_ln: &[u8],
+            #[case] symbol: u8,
+            #[case] expected: &str,
+        ) {
+            let mut buf = vec![];
+            let config = Config::default();
+            push_output(left_ln, right_ln, symbol, true, &mut buf, &config).unwrap();
             assert_eq!(buf, expected.as_bytes());
         }
     }

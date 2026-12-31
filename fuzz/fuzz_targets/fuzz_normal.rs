@@ -27,7 +27,7 @@ fuzz_target!(|x: (Vec<u8>, Vec<u8>)| {
     } else {
         return
     }*/
-    let diff = normal_diff::diff(&from, &to, &Params::default());
+    let (diff, _) = normal_diff::diff(&from, &to, &Params::default());
     fs::create_dir_all("target").unwrap();
     File::create("target/fuzz.file.original")
         .unwrap()
