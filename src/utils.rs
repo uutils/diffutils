@@ -114,6 +114,22 @@ fn expand_tabs_to_vec(line: &[u8], tabsize: usize) -> Vec<u8> {
     expanded
 }
 
+/// Removes the carriage return from every line that ends in "\r\n", for
+/// `--strip-trailing-cr`.
+pub fn strip_trailing_cr(content: &[u8]) -> Vec<u8> {
+    let mut stripped = Vec::with_capacity(content.len());
+    for line in content.split_inclusive(|&c| c == b'\n') {
+        match line.strip_suffix(b"\r\n") {
+            Some(text) => {
+                stripped.extend_from_slice(text);
+                stripped.push(b'\n');
+            }
+            None => stripped.extend_from_slice(line),
+        }
+    }
+    stripped
+}
+
 /// A line of text for diff comparison that can optionally ignore differences
 /// caused by tab expansion (-E / --ignore-tab-expansion).
 #[derive(Debug)]
@@ -123,21 +139,34 @@ pub struct ComparisonLine<'a> {
 }
 
 impl<'a> ComparisonLine<'a> {
-    fn new(raw: &'a [u8], ignore_tab_expansion: bool, tabsize: usize) -> Self {
-        let key = if ignore_tab_expansion && (raw.contains(&b'\t') || raw.contains(&b'\x08')) {
-            Cow::Owned(expand_tabs_to_vec(raw, tabsize))
+    /// `posix` is whether `--ignore-case` folds only ASCII letters (see
+    /// [`lowercase_key`]); it is looked up once per file, not per line.
+    fn new(raw: &'a [u8], params: &Params, posix: bool) -> Self {
+        let expanded =
+            if params.ignore_tab_expansion && (raw.contains(&b'\t') || raw.contains(&b'\x08')) {
+                Cow::Owned(expand_tabs_to_vec(raw, params.tabsize))
+            } else {
+                Cow::Borrowed(raw)
+            };
+        let key = if params.ignore_case {
+            Cow::Owned(lowercase_key(&expanded, posix))
         } else {
-            Cow::Borrowed(raw)
+            expanded
         };
         Self { raw, key }
     }
 }
 
+fn ignore_case_is_posix(params: &Params) -> bool {
+    params.ignore_case && is_posix_locale("LC_CTYPE")
+}
+
 /// Splits `content` into lines wrapped for comparison according to `params`.
 pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
+    let posix = ignore_case_is_posix(params);
     content
         .split(|&c| c == b'\n')
-        .map(|line| ComparisonLine::new(line, params.ignore_tab_expansion, params.tabsize))
+        .map(|line| ComparisonLine::new(line, params, posix))
         .collect()
 }
 
@@ -146,9 +175,10 @@ pub fn comparison_lines_inclusive<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
+    let posix = ignore_case_is_posix(params);
     content
         .split_inclusive(|&c| c == b'\n')
-        .map(|line| ComparisonLine::new(line, params.ignore_tab_expansion, params.tabsize))
+        .map(|line| ComparisonLine::new(line, params, posix))
         .collect()
 }
 
@@ -162,6 +192,71 @@ impl<'a> std::ops::Deref for ComparisonLine<'a> {
 impl<'a> PartialEq for ComparisonLine<'a> {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
+    }
+}
+
+/// Compares lines like [`diff::slice`], except that when only one of two
+/// common lines lacks its newline, they are a deletion and an insertion.
+/// `expected_missing_nl` and `actual_missing_nl` tell whether the last line of
+/// each file lacks its newline.
+pub fn compare_lines<'a, 'b>(
+    expected: &'b [ComparisonLine<'a>],
+    actual: &'b [ComparisonLine<'a>],
+    expected_missing_nl: bool,
+    actual_missing_nl: bool,
+) -> Vec<diff::Result<&'b ComparisonLine<'a>>> {
+    let mut edits = diff::slice(expected, actual);
+    if expected_missing_nl || actual_missing_nl {
+        let is_last = |line, lines: &'b [ComparisonLine<'a>]| {
+            lines.last().is_some_and(|last| std::ptr::eq(line, last))
+        };
+        let change = edits.iter().rposition(|edit| match edit {
+            diff::Result::Both(old, new) => {
+                (expected_missing_nl && is_last(*old, expected))
+                    != (actual_missing_nl && is_last(*new, actual))
+            }
+            _ => false,
+        });
+        if let Some(index) = change {
+            if let diff::Result::Both(old, new) = edits[index] {
+                edits.splice(
+                    index..=index,
+                    [diff::Result::Left(old), diff::Result::Right(new)],
+                );
+            }
+        }
+    }
+    edits
+}
+
+/// Whether every line matches at least one of the `-I` patterns, so that a
+/// change made of these lines is to be ignored.
+pub fn all_lines_match<'a>(lines: impl IntoIterator<Item = &'a [u8]>, patterns: &[Bre]) -> bool {
+    !patterns.is_empty()
+        && lines
+            .into_iter()
+            .all(|line| patterns.iter().any(|pattern| pattern.is_match(line)))
+}
+
+/// Whether the change starting at the first of `edits` is to be ignored because
+/// all its lines match the `-I` patterns.
+pub fn is_ignored_change(edits: &[diff::Result<&ComparisonLine>], patterns: &[Bre]) -> bool {
+    let lines = edits.iter().map_while(|edit| match edit {
+        diff::Result::Left(line) | diff::Result::Right(line) => Some(line.raw),
+        diff::Result::Both(..) => None,
+    });
+    all_lines_match(lines, patterns)
+}
+
+/// The largest number of common lines before a change that still lets it join
+/// the previous hunk of the context or unified format. Like GNU diff, that is
+/// twice the context size, but an ignored change only joins a hunk that already
+/// reaches it with its trailing context.
+pub fn max_hunk_gap(context_size: usize, ignored: bool) -> usize {
+    if ignored {
+        context_size.saturating_sub(1)
+    } else {
+        2 * context_size
     }
 }
 
@@ -444,7 +539,7 @@ pub mod testcmds {
     }
 
     impl CmdFactory {
-        pub fn new(&self) -> Command {
+        pub fn command(&self) -> Command {
             match &*self.validated_once {
                 Ok(()) => Command::new(self.cmd),
                 Err(errmsg) => panic!(
@@ -457,7 +552,7 @@ pub mod testcmds {
         fn try_catch_validate(cmd: &CmdFactory) -> Result<(), String> {
             // Note catch_unwind() does _not_ hide error messages, stack traces, etc.
             catch_unwind(|| {
-                let _ = (cmd.validate)(cmd);
+                (cmd.validate)(cmd);
             })
             .map_err(find_panic_message)
         }
@@ -472,7 +567,7 @@ pub mod testcmds {
         } else {
             format!(
                 "Unusual panic payload type {:?}, look for the first thread/test that failed",
-                payload.type_id(),
+                (*payload).type_id(),
             )
         }
     }
@@ -489,7 +584,7 @@ pub mod testcmds {
             let output = Command::new(myself.cmd)
                 .arg("--version")
                 .output()
-                .expect(format!("`{} --version` failed", myself.cmd).as_str());
+                .unwrap_or_else(|e| panic!("`{} --version` failed: {e:?}", myself.cmd));
             // Non-GNU versions have subtle differences. When some newlines are missing in some test
             // patches, the macOS version can even stall the whole test run.
             assert!(output.stdout.starts_with(b"GNU patch"));
@@ -520,9 +615,58 @@ pub mod testcmds {
     };
 }
 
+/// Lowercases `raw` for `--ignore-case`: ASCII only when `posix`, or when `raw` is not UTF-8.
+fn lowercase_key(raw: &[u8], posix: bool) -> Vec<u8> {
+    match std::str::from_utf8(raw) {
+        Ok(s) if !posix => s.to_lowercase().into_bytes(),
+        _ => raw.to_ascii_lowercase(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod ignore_case {
+        use super::*;
+
+        #[test]
+        fn basics() {
+            assert_eq!(
+                lowercase_key(b"Funky Stuff", false),
+                lowercase_key(b"fUNKy stuFf", false)
+            );
+            assert_eq!(
+                lowercase_key(b"hello", false),
+                lowercase_key(b"HELLO", false)
+            );
+            assert_ne!(
+                lowercase_key(b"hello", false),
+                lowercase_key(b"world", false)
+            );
+            assert_eq!(lowercase_key(b"", false), lowercase_key(b"", false));
+        }
+
+        #[test]
+        fn unicode_case_folding() {
+            let s1 = "AĀȀΆΑАӐḀἈＡ𐐀-Δ".as_bytes();
+            let s2 = "aāȁάαаӑḁἀａ𐐨-δ".as_bytes();
+            assert_eq!(lowercase_key(s1, false), lowercase_key(s2, false));
+            assert_ne!(lowercase_key(s1, true), lowercase_key(s2, true));
+        }
+
+        #[test]
+        fn non_utf8() {
+            assert_eq!(
+                lowercase_key(b"\xffa", false),
+                lowercase_key(b"\xffA", false)
+            );
+            assert_ne!(
+                lowercase_key(b"\xffa", false),
+                lowercase_key(b"\xfeA", false)
+            );
+        }
+    }
 
     mod expand_tabs {
         use super::*;

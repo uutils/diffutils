@@ -422,6 +422,24 @@ fn stdin_is_directory() {
         .stdout_is("1c1\n< alpha\n---\n> beta\n");
 }
 
+// Standard input that is not a directory can't be compared with a directory.
+#[rstest]
+#[case::stdin_first(&["-", "dir"])]
+#[case::stdin_second(&["dir", "-"])]
+#[case::brief(&["-q", "dir", "-"])]
+#[case::new_file(&["-N", "-", "dir"])]
+fn stdin_compared_with_directory(#[case] args: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("dir");
+    at.write("dir/notes", "alpha\n");
+    ts.ucmd()
+        .args(args)
+        .pipe_in("alpha\n")
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_is("diff: cannot compare '-' to a directory\n");
+}
+
 const PLAIN: &str = "2c2\n< rain\n---\n> snow\n";
 const COLORED: &str = "\x1b[36m2c2\x1b[0m\n\x1b[31m< rain\x1b[0m\n---\n\x1b[32m> snow\x1b[0m\n";
 
@@ -612,8 +630,8 @@ fn compare_directories() {
     let left = "left";
     let right = "right";
     for dir in [left, right] {
-        at.mkdir_all(&format!("{dir}/nested/inner"));
-        at.write(&format!("{dir}/equal"), "same\n");
+        at.mkdir_all(format!("{dir}/nested/inner"));
+        at.write(format!("{dir}/equal"), "same\n");
     }
     at.write("left/changed", "old\n");
     at.write("right/changed", "new\n");
@@ -690,10 +708,10 @@ fn compare_directories() {
 fn compare_directories_special_entries() {
     let (at, ts) = at_and_ts!();
     for dir in ["one", "two"] {
-        at.mkdir_all(&format!("{dir}/tools/bin"));
+        at.mkdir_all(format!("{dir}/tools/bin"));
         // Links to the same directory are not compared.
-        at.relative_symlink_dir("..", &format!("{dir}/parent"));
-        at.mkfifo(&format!("{dir}/queue"));
+        at.relative_symlink_dir("..", format!("{dir}/parent"));
+        at.mkfifo(format!("{dir}/queue"));
     }
     at.write("one/tools/bin/run", "go\n");
     std::fs::remove_dir_all(at.plus("two/tools")).unwrap();
@@ -771,10 +789,10 @@ fn directory_name_matching() {
     at.mkdir_all("left/lib");
     at.mkdir_all("right/lib");
     for name in ["Readme", "notes", "lib/early"] {
-        at.write(&format!("{left}/{name}"), "v1\n");
+        at.write(format!("{left}/{name}"), "v1\n");
     }
     for name in ["readme", "Notes", "Todo", "lib/EARLY"] {
-        at.write(&format!("{right}/{name}"), "v1\n");
+        at.write(format!("{right}/{name}"), "v1\n");
     }
     // Names differing only by case can only coexist on case-sensitive file
     // systems; there, they pair in byte order.
@@ -963,6 +981,33 @@ fn compare_file_to_directory() {
     );
 }
 
+// A directory compared with something that is not a regular file, like a
+// character device, is still compared through its entry of the same name.
+#[cfg(unix)]
+#[test]
+fn compare_device_to_directory() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("d");
+    at.write("d/null", "da\n");
+
+    ts.ucmd()
+        .args(&["d", "/dev/null"])
+        .fails_with_code(1)
+        .stdout_is("1d0\n< da\n");
+
+    ts.ucmd()
+        .args(&["/dev/null", "d"])
+        .fails_with_code(1)
+        .stdout_is("0a1\n> da\n");
+
+    // With -N, a missing entry compares as empty.
+    at.mkdir("empty");
+    ts.ucmd()
+        .args(&["-N", "empty", "/dev/null"])
+        .succeeds()
+        .no_output();
+}
+
 // Regression for #269: the `-y` gutter marker must sit at the middle of the gutter.
 #[rstest]
 // --expand-tabs: padding is spaces.
@@ -977,6 +1022,28 @@ fn sdiff_gutter_marker_column(#[case] options: &[&str], #[case] expected: &str) 
     ts.ucmd()
         .args(&["-y", "--width=40"])
         .args(options)
+        .args(&["file1", "file2"])
+        .run()
+        .stdout_is(expected);
+}
+
+// The last row ends without a newline when neither side has one; every other
+// row is terminated, even if it holds an unterminated line.
+#[rstest]
+#[case::added("a\n", "a\nb", "a\t\t\t\t\t\t\t\ta\n\t\t\t\t\t\t\t      >\tb")]
+#[case::deleted("a\nb", "a\n", "a\t\t\t\t\t\t\t\ta\nb\t\t\t\t\t\t\t      <")]
+#[case::followed_by_another_row(
+    "a\nb",
+    "a\nc\n",
+    "a\t\t\t\t\t\t\t\ta\nb\t\t\t\t\t\t\t      <\n\t\t\t\t\t\t\t      >\tc\n"
+)]
+fn sdiff_last_line_without_newline(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", old);
+    at.write("file2", new);
+
+    ts.ucmd()
+        .arg("-y")
         .args(&["file1", "file2"])
         .run()
         .stdout_is(expected);
@@ -1096,7 +1163,7 @@ fn function_lines() {
     ts.ucmd()
         .args(&["-u", "-F", "\\(", "old.c", "new.c"])
         .fails_with_code(2)
-        .stderr_is("'\\(': Unmatched ( or \\(\n");
+        .stderr_is("diff: '\\(': Unmatched ( or \\(\n");
 }
 
 #[rstest]
@@ -1195,10 +1262,135 @@ fn ignore_matching_lines_unsupported_format() {
     at.write("a", "1\n");
     at.write("b", "2\n");
     ts.ucmd()
-        .args(&["-u", "-I", "1", "a", "b"])
+        .args(&["-y", "-I", "1", "a", "b"])
         .fails_with_code(2)
         .no_stdout()
         .stderr_contains("--ignore-matching-lines");
+}
+
+// An ignored change shows up in the unified and context formats when it is
+// within the context of another change.
+#[rstest]
+#[case::unified("-u", "@@ -1,4 +1,4 @@\n-1a\n+1b\n 2\n-3a\n+3b\n 4\n")]
+#[case::context(
+    "-c",
+    "***************\n*** 1,4 ****\n! 1a\n  2\n! 3a\n  4\n--- 1,4 ----\n! 1b\n  2\n! 3b\n  4\n"
+)]
+fn ignore_matching_lines_keeps_ignored_changes_in_context(
+    #[case] format: &str,
+    #[case] expected: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n4\n");
+    at.write("b", "1b\n2\n3b\n4\n");
+    ts.ucmd()
+        .args(&[format, "-I", "3", "a", "b"])
+        .fails_with_code(1)
+        .stdout_str_check(|s| s.ends_with(expected));
+}
+
+// An ignored change (x) after another one (k) is left out once the trailing
+// context stops short of it, while one before it is shown up to twice the
+// context size away. The context of the two hunks may then overlap.
+#[rstest]
+#[case::before(
+    1,
+    "x\n2\n3\nk\n5\n",
+    "X\n2\n3\nK\n5\n",
+    &["@@ -1,5 +1,5 @@"],
+    &["*** 1,5 ****", "--- 1,5 ----"]
+)]
+#[case::too_far_before(
+    1,
+    "x\n2\n3\n4\nk\n6\n",
+    "X\n2\n3\n4\nK\n6\n",
+    &["@@ -4,3 +4,3 @@"],
+    &["*** 4,6 ****", "--- 4,6 ----"]
+)]
+#[case::after(
+    2,
+    "k\n2\nx\n4\n",
+    "K\n2\nX\n4\n",
+    &["@@ -1,4 +1,4 @@"],
+    &["*** 1,4 ****", "--- 1,4 ----"]
+)]
+#[case::too_far_after(
+    1,
+    "k\n2\nx\n4\n",
+    "K\n2\nX\n4\n",
+    &["@@ -1,2 +1,2 @@"],
+    &["*** 1,2 ****", "--- 1,2 ----"]
+)]
+#[case::overlap(
+    1,
+    "k\n2\nx\n4\nk\n",
+    "K\n2\nX\n4\nK\n",
+    &["@@ -1,2 +1,2 @@", "@@ -2,4 +2,4 @@"],
+    &["*** 1,2 ****", "--- 1,2 ----", "*** 2,5 ****", "--- 2,5 ----"]
+)]
+#[case::no_context(
+    0,
+    "x\n2\nk\n",
+    "X\n2\nK\n",
+    &["@@ -3 +3 @@"],
+    &["*** 3 ****", "--- 3 ----"]
+)]
+#[case::left_out_lines_still_count(
+    1,
+    "x\n2\n3\n4\nk\n",
+    "2\n3\n4\nK\n",
+    &["@@ -4,2 +3,2 @@"],
+    &["*** 4,5 ****", "--- 3,4 ----"]
+)]
+#[case::missing_newline(
+    1,
+    "x\n2\n3\n4\nk",
+    "X\n2\n3\n4\nk\n",
+    &["@@ -4,2 +4,2 @@"],
+    &["*** 4,5 ****", "--- 4,5 ----"]
+)]
+fn ignore_matching_lines_hunks(
+    #[case] context: usize,
+    #[case] from: &str,
+    #[case] to: &str,
+    #[case] unified: &[&str],
+    #[case] context_format: &[&str],
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", from);
+    at.write("b", to);
+    for (option, expected) in [("-U", unified), ("-C", context_format)] {
+        ts.ucmd()
+            .args(&["-I", "[xX]", &format!("{option}{context}"), "a", "b"])
+            .fails_with_code(1)
+            .stdout_str_check(|s| {
+                // skip the two lines with the file names
+                let headers: Vec<&str> = s
+                    .lines()
+                    .skip(2)
+                    .filter(|line| {
+                        line.starts_with("@@") || line.ends_with(" ****") || line.ends_with(" ----")
+                    })
+                    .collect();
+                headers == expected
+            });
+    }
+}
+
+// GNU diff exits with 0 when every change is ignored, in all formats. The normal
+// format still exits with 1 here, see ignore_matching_lines_all_filtered.
+#[rstest]
+fn ignore_matching_lines_all_filtered_in_context_formats(
+    #[values("-u", "-c")] format: &str,
+    #[values("-a", "-q")] report: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&[format, report, "-I", "1", "-I", "3", "a", "b"])
+        .succeeds()
+        .no_stdout();
 }
 
 // A function line is cut at 40 bytes, even inside a multi-byte character.
@@ -1267,7 +1459,7 @@ fn quoted_file_names() {
     // in the other headers.
     for (side, content) in [("one", "a\n"), ("two", "b\n")] {
         at.mkdir(side);
-        at.write(&format!("{side}/my file"), content);
+        at.write(format!("{side}/my file"), content);
     }
     ts.ucmd()
         .args(&["-r", "-F", "my func", "one", "two"])
@@ -1390,6 +1582,101 @@ fn label_errors(#[case] args: &[&str], #[case] error: &str) {
 }
 
 #[test]
+fn ignore_case() {
+    let (at, ts) = at_and_ts!();
+    at.write("i1", "Funky Stuff\n");
+    at.write("i2", "fUNKy stuFf\n");
+    for option in ["-i", "--ignore-case"] {
+        ts.ucmd()
+            .args(&[option, "i1", "i2"])
+            .succeeds()
+            .stdout_is("");
+    }
+    // Without -i the files still differ.
+    ts.ucmd().args(&["i1", "i2"]).fails_with_code(1);
+
+    // Overriding with --no-ignore-case
+    ts.ucmd()
+        .args(&["-i", "--no-ignore-case", "i1", "i2"])
+        .fails_with_code(1);
+
+    // Formats: unified, context, ed, side-by-side
+    ts.ucmd()
+        .args(&["-i", "-u", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-c", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-e", "i1", "i2"])
+        .succeeds()
+        .stdout_is("");
+    ts.ucmd()
+        .args(&["-i", "-y", "--width=40", "i1", "i2"])
+        .succeeds()
+        .stdout_is("Funky Stuff\t   fUNKy stuFf\n");
+
+    // Unicode case folding: in UTF-8 locale, Unicode characters are folded
+    let (at, ts) = at_and_ts!();
+    at.write("u1", "AĀȀΆΑАӐḀἈＡ𐐀-Δ\n");
+    at.write("u2", "aāȁάαаӑḁἀａ𐐨-δ\n");
+    ts.ucmd()
+        .env("LC_ALL", "en_US.UTF-8")
+        .args(&["-i", "u1", "u2"])
+        .succeeds()
+        .stdout_is("");
+
+    // In POSIX locale (LC_ALL=C), GNU diff only folds ASCII, so Unicode characters differ
+    ts.ucmd()
+        .env("LC_ALL", "C")
+        .args(&["-i", "u1", "u2"])
+        .fails_with_code(1);
+    ts.ucmd().args(&["u1", "u2"]).fails_with_code(1);
+}
+
+#[test]
+fn ignore_case_ifdef() {
+    let (at, ts) = at_and_ts!();
+    // Case-only differences are common lines: the first file's text is printed.
+    at.write("d1", "a\nB\n");
+    at.write("d2", "A\nb\n");
+    ts.ucmd()
+        .args(&["-i", "-D", "X", "d1", "d2"])
+        .succeeds()
+        .stdout_is("a\nB\n");
+    ts.ucmd().args(&["-D", "X", "d1", "d2"]).fails_with_code(1);
+
+    // A real change next to case-only differences.
+    at.write("e1", "a\nB\nc\n");
+    at.write("e2", "A\nb\nx\n");
+    ts.ucmd()
+        .args(&["-i", "-D", "X", "e1", "e2"])
+        .fails_with_code(1)
+        .stdout_is("a\nB\n#ifndef X\nc\n#else /* X */\nx\n#endif /* X */\n");
+}
+
+#[test]
+fn ignore_case_context_lines() {
+    let (at, ts) = at_and_ts!();
+    at.write("c1", "COMMON LINE\ndiff1\n");
+    at.write("c2", "common line\ndiff2\n");
+
+    // Unified diff: common line differing only in case is emitted as context from from-file
+    ts.ucmd()
+        .args(&["-i", "-u", "c1", "c2"])
+        .fails_with_code(1)
+        .stdout_contains(" COMMON LINE\n-diff1\n+diff2\n");
+
+    // Context diff: from-file hunk shows COMMON LINE, to-file hunk shows common line
+    ts.ucmd()
+        .args(&["-i", "-c", "c1", "c2"])
+        .fails_with_code(1)
+        .stdout_contains("  COMMON LINE\n! diff1\n--- 1,2 ----\n  common line\n! diff2\n");
+}
+
+#[test]
 fn width_option_forms() {
     let (at, ts) = at_and_ts!();
     at.write("w1", "x\n");
@@ -1465,6 +1752,42 @@ fn ignore_tab_expansion() {
         .args(&["-E", "-y", "a", "b"])
         .succeeds()
         .stdout_contains("a\tb");
+}
+
+#[test]
+fn strip_trailing_cr() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "x\r\ny\r\nz\r\n");
+    at.write("b", "x\ny\nz\n");
+    at.write("c", "x\r\nY\r\nz\r\n");
+
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd()
+        .args(&["-q", "--strip-trailing-cr", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd().args(&["a", "b"]).fails_with_code(1);
+
+    // The carriage returns are not printed either.
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("2c2\n< Y\n---\n> y\n");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "-u", "-L", "c", "-L", "b", "c", "b"])
+        .fails_with_code(1)
+        .stdout_is("--- c\n+++ b\n@@ -1,3 +1,3 @@\n x\n-Y\n+y\n z\n");
+
+    // Only a carriage return right before a newline is removed.
+    at.write("d", "x\r\r\ny\r");
+    at.write("e", "x\r\ny\r");
+    ts.ucmd()
+        .args(&["--strip-trailing-cr", "d", "e"])
+        .fails_with_code(1)
+        .stdout_is("1c1\n< x\r\n---\n> x\n");
 }
 
 #[test]
@@ -1582,7 +1905,29 @@ fn ifdef_diff_conflict_error() {
     ts.ucmd()
         .args(&["-D", "FOO", "-u", "file1", "file2"])
         .fails_with_code(2)
-        .stderr_contains("Conflicting output style options");
+        .stderr_is("diff: conflicting output style options\ndiff: Try 'diff --help' for more information.\n");
+}
+
+// GNU diff refuses to write #ifdef output for two directories: there is no
+// single merged file to write.
+#[rstest]
+#[case::separate(&["-D", "FOO"])]
+#[case::joined(&["-DFOO"])]
+#[case::long(&["--ifdef=FOO"])]
+#[case::recursive(&["-r", "-DFOO"])]
+#[case::brief(&["-q", "-DFOO"])]
+fn ifdef_diff_directories_error(#[case] flags: &[&str]) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("left");
+    at.mkdir("right");
+    at.write("left/file", "a\n");
+    at.write("right/file", "b\n");
+    ts.ucmd()
+        .args(flags)
+        .args(&["left", "right"])
+        .fails_with_code(2)
+        .no_stdout()
+        .stderr_contains("-D option not supported with directories");
 }
 
 #[test]
@@ -1628,6 +1973,23 @@ fn ifdef_diff_non_utf8_macro() {
         res.stdout(),
         b"a\n#ifndef FOO\xffBAR\nb\n#else /* FOO\xffBAR */\nx\n#endif /* FOO\xffBAR */\n"
     );
+}
+
+#[test]
+fn ignore_case_with_ignore_tab_expansion() {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "Hello\tWorld\n");
+    at.write("b", "hello   world\n");
+    ts.ucmd().args(&["-i", "a", "b"]).fails_with_code(1);
+    ts.ucmd().args(&["-E", "a", "b"]).fails_with_code(1);
+    ts.ucmd()
+        .args(&["-i", "-E", "a", "b"])
+        .succeeds()
+        .no_stdout();
+    ts.ucmd()
+        .args(&["-i", "-E", "-u", "a", "b"])
+        .succeeds()
+        .no_stdout();
 }
 
 #[test]

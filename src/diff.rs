@@ -5,7 +5,7 @@
 
 use crate::color::{colorize, ColorWhen, Palette, PaletteError};
 use crate::params::{parse_params, Format, MissingFile, Params};
-use crate::utils::report_failure_to_read_input_file;
+use crate::utils::{report_failure_to_read_input_file, strip_trailing_cr};
 use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
 use std::env::ArgsOs;
 use std::ffi::OsString;
@@ -51,9 +51,14 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
         println!("diff (uutils diffutils) {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    // --ignore-matching-lines is only implemented for the normal format so
-    // far; fail instead of silently ignoring the option with other formats.
-    if !params.ignore_matching_lines.is_empty() && params.format != Format::Normal {
+    // --ignore-matching-lines is only implemented for some formats so far;
+    // fail instead of silently ignoring the option with the other ones.
+    if !params.ignore_matching_lines.is_empty()
+        && !matches!(
+            params.format,
+            Format::Normal | Format::Unified | Format::Context
+        )
+    {
         eprintln!("--ignore-matching-lines is not supported with this output format yet");
         return ExitCode::from(2);
     }
@@ -63,7 +68,26 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
             params.from = from;
         }
     }
+    // Standard input that is not a directory has no entry to compare with
+    // one in the directory operand.
+    let stdin_against_directory = (params.from == "-" && Path::new(&params.to).is_dir())
+        || (params.to == "-" && Path::new(&params.from).is_dir());
+    if stdin_against_directory && !stdin_is_directory() {
+        eprintln!(
+            "{}: cannot compare '-' to a directory",
+            params.executable.to_string_lossy()
+        );
+        return ExitCode::from(2);
+    }
     let both_directories = Path::new(&params.from).is_dir() && Path::new(&params.to).is_dir();
+    // #ifdef output merges two files into one, which two directories can't be.
+    if both_directories && params.format == Format::Ifdef {
+        eprintln!(
+            "{}: -D option not supported with directories",
+            params.executable.to_string_lossy()
+        );
+        return ExitCode::from(2);
+    }
     // Directories, and files whose symbolic links are not followed, are
     // compared by type before their contents.
     let compare_types =
@@ -152,6 +176,14 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     if io_error {
         return Outcome::Trouble;
     }
+    let (from_content, to_content) = if params.strip_trailing_cr {
+        (
+            strip_trailing_cr(&from_content),
+            strip_trailing_cr(&to_content),
+        )
+    } else {
+        (from_content, to_content)
+    };
 
     // identical contents need no diff, unless side by side or ifdef output
     // shows their lines or an ed script warns about a missing newline
@@ -340,16 +372,8 @@ fn print_files_differ(kind: &str, params: &Params) {
 /// itself where it links to the open file, as with Linux procfs.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn stdin_directory_entry(other: &OsString) -> Option<OsString> {
-    use std::os::fd::AsFd;
-
-    let stdin_is_dir = io::stdin()
-        .as_fd()
-        .try_clone_to_owned()
-        .ok()
-        .and_then(|fd| fs::File::from(fd).metadata().ok())
-        .is_some_and(|metadata| metadata.is_dir());
     let other = Path::new(other);
-    if !stdin_is_dir || other.is_dir() {
+    if !stdin_is_directory() || other.is_dir() {
         return None;
     }
     Some(
@@ -362,4 +386,21 @@ fn stdin_directory_entry(other: &OsString) -> Option<OsString> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn stdin_directory_entry(_other: &OsString) -> Option<OsString> {
     None
+}
+
+#[cfg(unix)]
+fn stdin_is_directory() -> bool {
+    use std::os::fd::AsFd;
+
+    io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .ok()
+        .and_then(|fd| fs::File::from(fd).metadata().ok())
+        .is_some_and(|metadata| metadata.is_dir())
+}
+
+#[cfg(not(unix))]
+fn stdin_is_directory() -> bool {
+    false
 }

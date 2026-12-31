@@ -7,7 +7,7 @@ use std::io::Write;
 
 use crate::bre::Bre;
 use crate::params::Params;
-use crate::utils::{comparison_lines, do_write_line, line_prefix};
+use crate::utils::{all_lines_match, comparison_lines, do_write_line, line_prefix};
 
 #[derive(Debug, PartialEq)]
 struct Mismatch {
@@ -33,13 +33,8 @@ impl Mismatch {
 
     /// Whether every inserted and deleted line matches at least one `-I` pattern.
     fn is_ignored(&self, patterns: &[Bre]) -> bool {
-        if patterns.is_empty() {
-            return false;
-        }
-        self.expected
-            .iter()
-            .chain(self.actual.iter())
-            .all(|line| patterns.iter().any(|pattern| pattern.is_match(line)))
+        let lines = self.expected.iter().chain(&self.actual);
+        all_lines_match(lines.map(Vec::as_slice), patterns)
     }
 }
 
@@ -83,7 +78,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 mismatch.actual_missing_nl = line_number_actual > actual_lines_count;
                 line_number_actual += 1;
             }
-            diff::Result::Both(str, _) => {
+            diff::Result::Both(str1, str2) => {
                 match (
                     line_number_expected > expected_lines_count,
                     line_number_actual > actual_lines_count,
@@ -91,16 +86,16 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                     (true, false) => {
                         line_number_expected += 1;
                         line_number_actual += 1;
-                        mismatch.expected.push(str.to_vec());
+                        mismatch.expected.push(str1.to_vec());
                         mismatch.expected_missing_nl = true;
-                        mismatch.actual.push(str.to_vec());
+                        mismatch.actual.push(str2.to_vec());
                     }
                     (false, true) => {
                         line_number_expected += 1;
                         line_number_actual += 1;
-                        mismatch.actual.push(str.to_vec());
+                        mismatch.actual.push(str2.to_vec());
                         mismatch.actual_missing_nl = true;
-                        mismatch.expected.push(str.to_vec());
+                        mismatch.expected.push(str1.to_vec());
                     }
                     (true, true) | (false, false) => {
                         line_number_expected += 1;
@@ -336,7 +331,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alef"))
                                     .stdin(File::open(format!("{target}/ab.diff")).unwrap())
@@ -428,7 +423,7 @@ mod tests {
                                     let _ = fa;
                                     let _ = fb;
                                     let output = PATCH_CMD
-                                        .new()
+                                        .command()
                                         .arg("-p0")
                                         .arg("--normal")
                                         .arg(format!("{target}/alefn"))
@@ -502,7 +497,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alef_"))
                                     .stdin(File::open(format!("{target}/ab_.diff")).unwrap())
@@ -580,7 +575,7 @@ mod tests {
                                 let _ = fa;
                                 let _ = fb;
                                 let output = PATCH_CMD
-                                    .new()
+                                    .command()
                                     .arg("-p0")
                                     .arg(format!("{target}/alefr"))
                                     .stdin(File::open(format!("{target}/abr.diff")).unwrap())
@@ -668,5 +663,23 @@ mod tests {
                 false
             )
         );
+    }
+
+    #[test]
+    fn test_ignore_case() {
+        let from = b"Hello World\nLine 2\n";
+        let to = b"hello world\nline 2\n";
+        let res = diff(
+            from,
+            to,
+            &Params {
+                ignore_case: true,
+                ..Default::default()
+            },
+        );
+        assert!(res.0.is_empty());
+
+        let res_diff = diff(from, to, &Params::default());
+        assert!(!res_diff.0.is_empty());
     }
 }
