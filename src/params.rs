@@ -21,6 +21,7 @@ pub enum Format {
     Unified,
     Context,
     Ed,
+    Rcs,
     SideBySide,
     Ifdef,
 }
@@ -424,6 +425,13 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             format = Some(Format::Ed);
             continue;
         }
+        if param == "-n" || param == "--rcs" {
+            if format.is_some() && format != Some(Format::Rcs) {
+                return Err(conflicting_output_style(&params.executable));
+            }
+            format = Some(Format::Rcs);
+            continue;
+        }
         if param == "-y" || param == "--side-by-side" {
             if format.is_some() && format != Some(Format::SideBySide) {
                 return Err(conflicting_output_style(&params.executable));
@@ -811,6 +819,8 @@ mod tests {
     #[case::normal(&["--normal", "foo", "bar"], foo_bar())]
     #[case::ed_short(&["-e", "foo", "bar"], Params { format: Format::Ed, ..foo_bar() })]
     #[case::ed_long(&["--ed", "foo", "bar"], Params { format: Format::Ed, ..foo_bar() })]
+    #[case::rcs_short(&["-n", "foo", "bar"], Params { format: Format::Rcs, ..foo_bar() })]
+    #[case::rcs_long(&["--rcs", "foo", "bar"], Params { format: Format::Rcs, ..foo_bar() })]
     #[case::context_short(&["-c", "foo", "bar"], Params { format: Format::Context, ..foo_bar() })]
     #[case::context_long(&["--context", "foo", "bar"], Params { format: Format::Context, ..foo_bar() })]
     #[case::context_long_empty(&["--context=", "foo", "bar"], Params { format: Format::Context, ..foo_bar() })]
@@ -952,6 +962,7 @@ mod tests {
     #[case::conflicting_context_unified_count(&["-c", "-U42", "foo", "bar"])]
     #[case::conflicting_unified_normal(&["-u", "--normal", "foo", "bar"])]
     #[case::conflicting_normal_ed(&["--normal", "-e", "foo", "bar"])]
+    #[case::conflicting_ed_rcs(&["-e", "-n", "foo", "bar"])]
     #[case::conflicting_context_normal(&["--context", "--normal", "foo", "bar"])]
     #[case::color_unknown_option(&["--colorful", "foo", "bar"])]
     #[case::color_empty(&["--color=", "foo", "bar"])]
