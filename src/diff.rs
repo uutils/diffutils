@@ -101,8 +101,8 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
 }
 
 /// Compares the files `params.from` and `params.to`, printing their
-/// differences. When the files differ, `header` is printed first unless only
-/// a brief report is requested.
+/// differences. `header` is printed first when the files differ, and always
+/// with side by side output, unless only a brief report is requested.
 pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
     let maybe_report_identical_files = || {
         if params.report_identical_files {
@@ -214,7 +214,8 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         ..params.clone()
     };
 
-    let mut ifdef_differs = false;
+    // Set by the formats that print something even if the files are the same.
+    let mut format_differs = None;
     // run diff
     let result: Vec<u8> = match params.format {
         Format::Normal => normal_diff::diff(&from_content, &to_content, params),
@@ -223,32 +224,34 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
         Format::Ifdef => {
             let (res, differs) = ifdef_diff::diff(&from_content, &to_content, params);
-            ifdef_differs = differs;
+            format_differs = Some(differs);
             res
         }
-        // Side by side output is streamed, unless a header may have to come
-        // first.
-        Format::SideBySide => match header {
-            None => side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params),
-            Some(header) => {
-                let mut output = Vec::new();
-                let result = side_diff::diff(&from_content, &to_content, &mut output, params);
-                let differs = !result.is_empty();
-                if differs {
-                    output.splice(0..0, header.iter().copied());
+        // Side by side output is streamed, or written together with the header
+        // if there is one.
+        Format::SideBySide => {
+            format_differs = Some(if params.brief {
+                side_diff::diff(&from_content, &to_content, &mut io::sink(), params)
+            } else {
+                match header {
+                    None => {
+                        side_diff::diff(&from_content, &to_content, &mut stdout().lock(), params)
+                    }
+                    Some(header) => {
+                        let mut output = header.to_vec();
+                        let differs =
+                            side_diff::diff(&from_content, &to_content, &mut output, params);
+                        if stdout().write_all(&output).is_err() {
+                            return Outcome::Trouble;
+                        }
+                        differs
+                    }
                 }
-                if stdout().write_all(&output).is_err() {
-                    return Outcome::Trouble;
-                }
-                result
-            }
-        },
+            });
+            Vec::new()
+        }
     };
-    let differs = if params.format == Format::Ifdef {
-        ifdef_differs
-    } else {
-        !result.is_empty()
-    };
+    let differs = format_differs.unwrap_or(!result.is_empty());
     if params.brief {
         if differs {
             print_files_differ("Files", params);
