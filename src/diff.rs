@@ -214,9 +214,9 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         ..params.clone()
     };
 
-    let mut ifdef_differs = false;
+    // Set by the formats that print something even if the files are the same.
+    let mut format_differs = None;
     // run diff
-    let mut side_by_side_differs = false;
     let result: Vec<u8> = match params.format {
         Format::Normal => normal_diff::diff(&from_content, &to_content, params),
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
@@ -224,13 +224,13 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
         Format::Ifdef => {
             let (res, differs) = ifdef_diff::diff(&from_content, &to_content, params);
-            ifdef_differs = differs;
+            format_differs = Some(differs);
             res
         }
         // Side by side output is streamed, or written together with the header
         // if there is one.
         Format::SideBySide => {
-            side_by_side_differs = if params.brief {
+            format_differs = Some(if params.brief {
                 side_diff::diff(&from_content, &to_content, &mut io::sink(), params)
             } else {
                 match header {
@@ -247,15 +247,11 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
                         differs
                     }
                 }
-            };
+            });
             Vec::new()
         }
     };
-    let differs = if params.format == Format::Ifdef {
-        ifdef_differs
-    } else {
-        side_by_side_differs || !result.is_empty()
-    };
+    let differs = format_differs.unwrap_or(!result.is_empty());
     if params.brief {
         if differs {
             print_files_differ("Files", params);
