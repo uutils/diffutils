@@ -139,6 +139,63 @@ fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&st
         .stdout_is("Files file1 and file2 differ\n");
 }
 
+#[test]
+fn short_option_clusters() {
+    let (at, ts) = at_and_ts!();
+    at.write("left", "one\ttwo\n");
+    at.write("right", "one two\n");
+    at.write("same", "one\ttwo\n");
+
+    ts.ucmd()
+        .args(&["-qs", "left", "right"])
+        .fails_with_code(1)
+        .stdout_is("Files left and right differ\n");
+
+    ts.ucmd()
+        .args(&["-sq", "left", "same"])
+        .succeeds()
+        .stdout_is("Files left and same are identical\n");
+
+    ts.ucmd()
+        .args(&["-te", "right", "left"])
+        .fails_with_code(1)
+        .stdout_is("1c\none     two\n.\n");
+
+    ts.ucmd()
+        .args(&["-ue", "left", "right"])
+        .fails_with_code(2)
+        .stderr_contains("conflicting output style options");
+
+    ts.ucmd()
+        .args(&["-qz", "left", "right"])
+        .fails_with_code(2)
+        .stderr_contains("unrecognized option '-qz'");
+}
+
+#[test]
+fn short_option_clusters_with_directories() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir_all("one/sub");
+    at.mkdir_all("two/sub");
+    at.write("one/sub/file", "ONE\ttwo\n");
+    at.write("two/sub/file", "one     two\n");
+    at.write("two/new", "new\n");
+
+    ts.ucmd()
+        .args(&["-rqiE", "one", "two"])
+        .fails_with_code(1)
+        .stdout_is("Only in two: new\n");
+
+    at.write("one/nul", "a\0\n");
+    at.write("two/nul", "b\0\n");
+    ts.ucmd()
+        .args(&["-ruNaiE", "one", "two"])
+        .fails_with_code(1)
+        .stdout_contains("@@ -0,0 +1 @@\n+new\n")
+        .stdout_contains("@@ -1 +1 @@\n-a\0\n+b\0\n")
+        .stdout_does_not_contain("file");
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).
