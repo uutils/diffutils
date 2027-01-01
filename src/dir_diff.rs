@@ -105,8 +105,9 @@ impl DirectoryWalker<'_> {
         outcome
     }
 
-    /// Returns the sorted names of the entries of `dir`, or `None` after
-    /// reporting an error. A directory missing on purpose (-N) is empty.
+    /// Returns the sorted names of the entries of `dir` that are not
+    /// excluded, or `None` after reporting an error. A directory missing on
+    /// purpose (-N) is empty.
     fn list(&self, dir: &OsStr) -> Option<Vec<OsString>> {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -131,6 +132,10 @@ impl DirectoryWalker<'_> {
                 }
             }
         }
+        names.retain(|name| {
+            let mut patterns = self.params.excluded_names.iter();
+            !patterns.any(|pattern| pattern.is_match(name.as_encoded_bytes()))
+        });
         names.sort_unstable_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
         if self.params.ignore_file_name_case {
             // A stable sort, so names equal ignoring case stay in byte order.

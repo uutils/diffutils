@@ -1,12 +1,14 @@
 use std::ffi::{OsStr, OsString};
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use regex::Regex;
 
 use crate::bre::Bre;
 use crate::color::ColorWhen;
-use crate::utils::fold_file_name_case;
+use crate::glob::Glob;
+use crate::utils::{fold_file_name_case, format_failure_to_read_input_file, read_file_contents};
 
 /// Largest value accepted for `--tabsize`.
 /// Side-by-side mode computes `tabsize + GUTTER_WIDTH_MIN` (3) as an
@@ -81,6 +83,9 @@ pub struct Params {
     /// The name from which to start comparing the top-level directories
     /// (`-S`).
     pub starting_file: Option<OsString>,
+    /// Shell patterns matching the names skipped when comparing directories
+    /// (`-x` and `-X`), shared as the parameters are cloned for each file.
+    pub excluded_names: Arc<Vec<Glob>>,
     pub ignore_case: bool,
     pub ignore_white_space: IgnoreWhiteSpace,
     pub ignore_file_name_case: bool,
@@ -151,6 +156,7 @@ impl Default for Params {
             ignore_matching_lines: Vec::new(),
             recursive: false,
             starting_file: None,
+            excluded_names: Arc::default(),
             ignore_case: false,
             ignore_white_space: IgnoreWhiteSpace::None,
             ignore_file_name_case: false,
@@ -250,6 +256,35 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             }
             format = Some(Format::Ifdef);
             params.ifdef_name = Some(name);
+            continue;
+        }
+        if let Some(pattern) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-x",
+            b"--exclude",
+        )? {
+            let glob = Glob::new(pattern.as_encoded_bytes(), params.ignore_file_name_case);
+            Arc::make_mut(&mut params.excluded_names).push(glob);
+            continue;
+        }
+        if let Some(file) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-X",
+            b"--exclude-from",
+        )? {
+            let patterns = read_file_contents(&file).map_err(|error| {
+                format_failure_to_read_input_file(&params.executable, &file, &error)
+            })?;
+            let globs = patterns
+                .split(|&byte| byte == b'\n')
+                .map(|pattern| Glob::new(pattern.trim_ascii_end(), params.ignore_file_name_case));
+            Arc::make_mut(&mut params.excluded_names).extend(globs);
             continue;
         }
         let next_param = opts.peek().map(|(_, next_param)| next_param);

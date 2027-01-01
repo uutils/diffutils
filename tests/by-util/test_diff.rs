@@ -743,6 +743,78 @@ fn compare_directories_special_entries() {
         .stderr_is("diff: one/tools/again: recursive directory loop\n");
 }
 
+#[rstest]
+#[case::directory(&["-r", "-x", ".*", "-x*.o", "--exclude=tags"], "Only in b: new\n")]
+#[case::not_recursive(&["--exclude", "[!n]*"], "Only in b: new\n")]
+#[case::everything(&["-r", "-N", "-s", "-x", "*"], "")]
+#[case::path_never_matches(&["-x", "b/new", "-x", "[!n]*"], "Only in b: new\n")]
+#[case::ignore_case(&["--ignore-file-name-case", "-x", "NEW", "-x", "[!N]*"], "")]
+#[case::ignore_case_too_late(
+    &["-x", "NEW", "--ignore-file-name-case", "-x", "[!N]*"],
+    "Only in b: new\n"
+)]
+#[case::from_file(&["-r", "-Xpatterns"], "Only in b: new\n")]
+#[case::from_file_and_pattern(&["-r", "-x", "new", "--exclude-from=patterns"], "")]
+fn exclude(#[case] options: &[&str], #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.mkdir_all("a/.git");
+    at.mkdir_all("a/src/a");
+    at.mkdir_all("b/src/a");
+    for name in [".git/HEAD", "main.o", "src/main.o", "src/a/tags"] {
+        at.write(format!("a/{name}"), "1\n");
+    }
+    at.write("b/main.o", "2\n");
+    at.write("b/new", "2\n");
+    at.write("patterns", "*.o \t\r\n\n.git\ntags");
+
+    ts.ucmd()
+        .args(options)
+        .args(&["a", "b"])
+        .run()
+        .code_is(i32::from(!expected.is_empty()))
+        .stdout_only(expected);
+}
+
+#[test]
+fn exclude_does_not_apply_to_operands() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("a");
+    at.mkdir("b");
+    at.write("a/f", "1\n");
+    at.write("b/f", "2\n");
+    ts.ucmd()
+        .args(&["-x", "*", "a/f", "b"])
+        .fails_with_code(1)
+        .stdout_contains("1c1");
+    ts.ucmd()
+        .args(&["-x", "*", "a", "b"])
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn exclude_from_stdin() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("a");
+    at.mkdir("b");
+    at.write("b/new", "2\n");
+    ts.ucmd()
+        .args(&["-X", "-", "a", "b"])
+        .pipe_in("new\n")
+        .succeeds()
+        .no_output();
+}
+
+#[test]
+fn exclude_from_missing_file() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("a");
+    ts.ucmd()
+        .args(&["-X", "missing", "a", "a"])
+        .fails_with_code(2)
+        .stderr_contains("diff: missing: ");
+}
+
 // A link back to a parent is only a loop when the other side loops too, or
 // has nothing there: a real directory on the other side ends the recursion.
 #[cfg(unix)]

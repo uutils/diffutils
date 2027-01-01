@@ -3,6 +3,7 @@ pub mod cmp;
 pub mod color;
 pub mod context_diff;
 pub mod ed_diff;
+pub mod glob;
 pub mod ifdef_diff;
 pub mod macros;
 pub mod normal_diff;
