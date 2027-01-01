@@ -38,6 +38,20 @@ pub enum MissingFile {
     EmptyIfFirst,
 }
 
+/// How much white space to ignore when comparing lines (`-Z`, `-b`, `-w`).
+/// Each level also ignores what the levels before it ignore.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+pub enum IgnoreWhiteSpace {
+    #[default]
+    None,
+    /// `-Z`: white space at the end of a line.
+    Trailing,
+    /// `-b`: also changes in the amount of white space.
+    Change,
+    /// `-w`: all white space.
+    All,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Params {
     pub executable: OsString,
@@ -50,6 +64,7 @@ pub struct Params {
     pub expand_tabs: bool,
     pub ignore_tab_expansion: bool,
     pub suppress_blank_empty: bool,
+    pub strip_trailing_cr: bool,
     pub tabsize: usize,
     pub width: usize,
     pub missing_file: MissingFile,
@@ -67,6 +82,7 @@ pub struct Params {
     /// (`-S`).
     pub starting_file: Option<OsString>,
     pub ignore_case: bool,
+    pub ignore_white_space: IgnoreWhiteSpace,
     pub ignore_file_name_case: bool,
     pub no_dereference: bool,
     /// Set when `from` did not exist and was compared as an empty file.
@@ -76,9 +92,27 @@ pub struct Params {
     pub from_label: Option<OsString>,
     pub to_label: Option<OsString>,
     pub ifdef_name: Option<OsString>,
+    /// Set by `-v` and `--version`: print the version and exit.
+    pub version: bool,
 }
 
 impl Params {
+    /// Whether a last line without a newline still matches the same line
+    /// with one: true when white space is ignored, since the newline is
+    /// white space too.
+    pub fn newline_at_eof_is_white_space(&self) -> bool {
+        self.ignore_white_space != IgnoreWhiteSpace::None
+    }
+
+    /// Whether lines are compared byte for byte: true unless an option that
+    /// makes some differences in a line not count is given (-E, -i, -Z, -b
+    /// or -w). It must check every option that `ComparisonLine::new` looks at.
+    pub fn compares_lines_as_is(&self) -> bool {
+        !self.ignore_tab_expansion
+            && !self.ignore_case
+            && self.ignore_white_space == IgnoreWhiteSpace::None
+    }
+
     /// The names to show for the from-file and the to-file: their labels if
     /// given, else their paths.
     pub fn names(&self) -> (&OsString, &OsString) {
@@ -105,6 +139,7 @@ impl Default for Params {
             expand_tabs: false,
             ignore_tab_expansion: false,
             suppress_blank_empty: false,
+            strip_trailing_cr: false,
             tabsize: 8,
             width: 130,
             missing_file: MissingFile::default(),
@@ -117,6 +152,7 @@ impl Default for Params {
             recursive: false,
             starting_file: None,
             ignore_case: false,
+            ignore_white_space: IgnoreWhiteSpace::None,
             ignore_file_name_case: false,
             no_dereference: false,
             from_missing: false,
@@ -124,16 +160,33 @@ impl Default for Params {
             from_label: None,
             to_label: None,
             ifdef_name: None,
+            version: false,
         }
     }
 }
 
-fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
+fn prefixed_error(executable: &OsStr, message: &str) -> String {
+    format!("{}: {message}", executable.to_string_lossy())
+}
+
+fn usage_error(executable: &OsStr, message: &str) -> String {
     let exe = executable.to_string_lossy();
-    format!(
-        "{exe}: extra operand '{}'\n{exe}: Try '{exe} --help' for more information.",
-        param.to_string_lossy()
-    )
+    let error = prefixed_error(executable, message);
+    format!("{error}\n{exe}: Try '{exe} --help' for more information.")
+}
+
+fn missing_argument(executable: &OsStr, param: &OsStr) -> String {
+    let message = format!("option '{}' requires an argument", param.to_string_lossy());
+    usage_error(executable, &message)
+}
+
+fn conflicting_output_style(executable: &OsStr) -> String {
+    usage_error(executable, "conflicting output style options")
+}
+
+fn extra_operand(executable: &OsStr, param: &OsStr) -> String {
+    let message = format!("extra operand '{}'", param.to_string_lossy());
+    usage_error(executable, &message)
 }
 
 /// Parses the command line, and also returns its arguments other than the
@@ -163,20 +216,37 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         // the from-file in headers and messages, the second the to-file.
         // The label may be any bytes, so match on those, not on a str.
         let bytes = param.as_encoded_bytes();
-        if let Some(label) = option_os_value(bytes, &param, &mut opts, b"-L", b"--label")? {
+        if let Some(label) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-L",
+            b"--label",
+        )? {
             if params.from_label.is_none() {
                 params.from_label = Some(label);
             } else if params.to_label.is_none() {
                 params.to_label = Some(label);
             } else {
-                return Err("too many file label options".to_string());
+                return Err(prefixed_error(
+                    &params.executable,
+                    "too many file label options",
+                ));
             }
             continue;
         }
         // -D NAME, -DNAME, --ifdef NAME or --ifdef=NAME
-        if let Some(name) = option_os_value(bytes, &param, &mut opts, b"-D", b"--ifdef")? {
+        if let Some(name) = option_os_value(
+            bytes,
+            &param,
+            &params.executable,
+            &mut opts,
+            b"-D",
+            b"--ifdef",
+        )? {
             if format.is_some() && format != Some(Format::Ifdef) {
-                return Err("Conflicting output style options".to_string());
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Ifdef);
             params.ifdef_name = Some(name);
@@ -201,6 +271,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.report_identical_files = true;
             continue;
         }
+        if param == "-v" || param == "--version" {
+            params.version = true;
+            return Ok((params, args));
+        }
         if param == "-q" || param == "--brief" {
             params.brief = true;
             continue;
@@ -224,13 +298,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                 "auto" => ColorWhen::Auto,
                 "always" => ColorWhen::Always,
                 "never" => ColorWhen::Never,
-                _ => return Err(format!("invalid color '{when}'")),
+                _ => {
+                    let message = format!("invalid color '{when}'");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
         if param == "--palette" {
             let Some((_, palette)) = opts.next() else {
-                return Err("option '--palette' requires an argument".to_string());
+                return Err(missing_argument(&params.executable, &param));
             };
             params.palette = Some(palette.to_string_lossy().into_owned());
             continue;
@@ -245,22 +322,28 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "-p" || param == "--show-c-function" {
             show_c_function = true;
-            push_pattern(&mut params.function_line_patterns, C_FUNCTION_PATTERN)?;
+            push_pattern(
+                &mut params.function_line_patterns,
+                C_FUNCTION_PATTERN,
+                &params.executable,
+            )?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-F"), "--show-function-line") {
-            let pattern = argument_value(argument, &param, &mut opts)?;
+            let pattern = argument_value(argument, &param, &params.executable, &mut opts)?;
             push_pattern(
                 &mut params.function_line_patterns,
                 &pattern.to_string_lossy(),
+                &params.executable,
             )?;
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-I"), "--ignore-matching-lines") {
-            let pattern = argument_value(argument, &param, &mut opts)?;
+            let pattern = argument_value(argument, &param, &params.executable, &mut opts)?;
             push_pattern(
                 &mut params.ignore_matching_lines,
                 &pattern.to_string_lossy(),
+                &params.executable,
             )?;
             continue;
         }
@@ -276,6 +359,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.ignore_case = false;
             continue;
         }
+        let white_space = match param.to_str() {
+            Some("-Z" | "--ignore-trailing-space") => Some(IgnoreWhiteSpace::Trailing),
+            Some("-b" | "--ignore-space-change") => Some(IgnoreWhiteSpace::Change),
+            Some("-w" | "--ignore-all-space") => Some(IgnoreWhiteSpace::All),
+            _ => None,
+        };
+        if let Some(white_space) = white_space {
+            params.ignore_white_space = params.ignore_white_space.max(white_space);
+            continue;
+        }
         if param == "--ignore-file-name-case" {
             params.ignore_file_name_case = true;
             continue;
@@ -285,7 +378,12 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-S"), "--starting-file") {
-            params.starting_file = Some(argument_value(argument, &param, &mut opts)?);
+            params.starting_file = Some(argument_value(
+                argument,
+                &param,
+                &params.executable,
+                &mut opts,
+            )?);
             continue;
         }
         if param == "-r" || param == "--recursive" {
@@ -308,42 +406,52 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.suppress_blank_empty = true;
             continue;
         }
+        if param == "--strip-trailing-cr" {
+            params.strip_trailing_cr = true;
+            continue;
+        }
         if param == "--normal" {
             if format.is_some() && format != Some(Format::Normal) {
-                return Err("Conflicting output style options".to_string());
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Normal);
             continue;
         }
         if param == "-e" || param == "--ed" {
             if format.is_some() && format != Some(Format::Ed) {
-                return Err("Conflicting output style options".to_string());
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::Ed);
             continue;
         }
         if param == "-y" || param == "--side-by-side" {
             if format.is_some() && format != Some(Format::SideBySide) {
-                return Err("Conflicting output style option".to_string());
+                return Err(conflicting_output_style(&params.executable));
             }
             format = Some(Format::SideBySide);
             continue;
         }
         if let Some(argument) = option_argument(&param, Some("-W"), "--width") {
-            let width_value = argument_value(argument, &param, &mut opts)?;
+            let width_value = argument_value(argument, &param, &params.executable, &mut opts)?;
             let width_str = width_value.to_string_lossy();
             params.width = match width_str.parse::<usize>() {
                 Ok(num) if num > 0 => num,
-                _ => return Err(format!("invalid width «{width_str}»")),
+                _ => {
+                    let message = format!("invalid width «{width_str}»");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
         if let Some(argument) = option_argument(&param, None, "--tabsize") {
-            let tabsize_value = argument_value(argument, &param, &mut opts)?;
+            let tabsize_value = argument_value(argument, &param, &params.executable, &mut opts)?;
             let tabsize_str = tabsize_value.to_string_lossy();
             params.tabsize = match tabsize_str.parse::<usize>() {
                 Ok(num) if num > 0 && num <= MAX_TABSIZE => num,
-                _ => return Err(format!("invalid tabsize «{tabsize_str}»")),
+                _ => {
+                    let message = format!("invalid tabsize «{tabsize_str}»");
+                    return Err(usage_error(&params.executable, &message));
+                }
             };
             continue;
         }
@@ -362,7 +470,7 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                     continue;
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(usage_error(&params.executable, &error)),
         }
         match match_unified_diff_params(&param, next_param, format) {
             Ok(DiffStyleMatch {
@@ -379,10 +487,11 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
                     continue;
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(usage_error(&params.executable, &error)),
         }
         if param.to_string_lossy().starts_with('-') {
-            return Err(format!("unrecognized option '{}'", param.to_string_lossy()));
+            let message = format!("unrecognized option '{}'", param.to_string_lossy());
+            return Err(usage_error(&params.executable, &message));
         }
         operand_positions.push(position);
         if from.is_none() {
@@ -425,14 +534,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
     let mut from_path: PathBuf = PathBuf::from(&params.from);
     let mut to_path: PathBuf = PathBuf::from(&params.to);
 
-    // Symbolic links that are not followed are compared like files.
+    // Anything that exists and is not a directory, such as a device or a
+    // FIFO, is compared like a file, and so are symbolic links that are not
+    // followed.
     let is_file = |path: &Path| {
-        if params.no_dereference {
+        let metadata = if params.no_dereference {
             path.symlink_metadata()
-                .is_ok_and(|metadata| !metadata.is_dir())
         } else {
-            path.is_file()
-        }
+            path.metadata()
+        };
+        metadata.is_ok_and(|metadata| !metadata.is_dir())
     };
     if from_path.is_dir() && is_file(&to_path) {
         let name = directory_entry(&from_path, to_path.file_name().unwrap(), &params);
@@ -484,14 +595,17 @@ fn directory_entry(dir: &Path, name: &OsStr, params: &Params) -> OsString {
 fn option_os_value(
     bytes: &[u8],
     param: &OsStr,
+    executable: &OsStr,
     opts: &mut impl Iterator<Item = (usize, OsString)>,
     short: &[u8],
     long: &[u8],
 ) -> Result<Option<OsString>, String> {
     if bytes == short || bytes == long {
-        return Ok(Some(opts.next().map(|(_, value)| value).ok_or_else(
-            || format!("option '{}' requires an argument", param.to_string_lossy()),
-        )?));
+        return Ok(Some(
+            opts.next()
+                .map(|(_, value)| value)
+                .ok_or_else(|| missing_argument(executable, param))?,
+        ));
     }
 
     let attached = bytes
@@ -540,6 +654,7 @@ fn option_argument<'a>(
 fn argument_value(
     argument: OptionArgument,
     param: &OsStr,
+    executable: &OsStr,
     opts: &mut impl Iterator<Item = (usize, OsString)>,
 ) -> Result<OsString, String> {
     match argument {
@@ -547,13 +662,14 @@ fn argument_value(
         OptionArgument::Separate => opts
             .next()
             .map(|(_, value)| value)
-            .ok_or_else(|| format!("option '{}' requires an argument", param.to_string_lossy())),
+            .ok_or_else(|| missing_argument(executable, param)),
     }
 }
 
 /// Validates and records a regular-expression pattern (`-p`, `-F` or `-I`).
-fn push_pattern(patterns: &mut Vec<Bre>, pattern: &str) -> Result<(), String> {
-    let bre = Bre::new(pattern).map_err(|error| format!("'{pattern}': {error}"))?;
+fn push_pattern(patterns: &mut Vec<Bre>, pattern: &str, executable: &OsStr) -> Result<(), String> {
+    let bre = Bre::new(pattern)
+        .map_err(|error| prefixed_error(executable, &format!("'{pattern}': {error}")))?;
     patterns.push(bre);
     Ok(())
 }
@@ -583,7 +699,7 @@ fn match_context_diff_params(
     let mut next_param_consumed = false;
     if is_match {
         if format.is_some() && format != Some(Format::Context) {
-            return Err("Conflicting output style options".to_string());
+            return Err("conflicting output style options".to_string());
         }
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
@@ -627,7 +743,7 @@ fn match_unified_diff_params(
     let mut next_param_consumed = false;
     if is_match {
         if format.is_some() && format != Some(Format::Unified) {
-            return Err("Conflicting output style options".to_string());
+            return Err("conflicting output style options".to_string());
         }
         let captures = regex.captures(param.to_str().unwrap()).unwrap();
         let num = captures
@@ -765,6 +881,9 @@ mod tests {
         &["--report-identical-files", "foo", "bar"],
         Params { report_identical_files: true, ..foo_bar() },
     )]
+    #[case::version_short(&["-v"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_long(&["--version"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_before_invalid(&["--version", "--invalid"], Params { version: true, executable: os("diff"), ..Default::default() })]
     #[case::brief_short(&["-q", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::brief_long(&["--brief", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::text_short(&["-a", "old.bin", "new.bin"], Params { text: true, ..operands("old.bin", "new.bin") })]
@@ -776,6 +895,7 @@ mod tests {
         &["--ignore-tab-expansion", "foo", "bar"],
         Params { ignore_tab_expansion: true, ..foo_bar() },
     )]
+    #[case::strip_trailing_cr(&["--strip-trailing-cr", "foo", "bar"], Params { strip_trailing_cr: true, ..foo_bar() })]
     #[case::tabsize_separate(&["--tabsize", "42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::tabsize_equals(&["--tabsize=42", "foo", "bar"], Params { tabsize: 42, ..foo_bar() })]
     #[case::width_short_separate(&["-W", "100", "foo", "bar"], Params { width: 100, ..foo_bar() })]
@@ -847,18 +967,45 @@ mod tests {
     }
 
     #[rstest]
-    #[case::tabsize_no_argument(&["foo", "bar", "--tabsize"], "option '--tabsize' requires an argument")]
-    #[case::width_short_no_argument(&["foo", "bar", "-W"], "option '-W' requires an argument")]
-    #[case::width_long_no_argument(&["foo", "bar", "--width"], "option '--width' requires an argument")]
-    #[case::width_short_separate_zero(&["foo", "bar", "-W", "0"], "invalid width «0»")]
-    #[case::width_short_attached_zero(&["foo", "bar", "-W0"], "invalid width «0»")]
-    #[case::width_long_equals_zero(&["foo", "bar", "--width=0"], "invalid width «0»")]
-    #[case::width_long_separate_zero(&["foo", "bar", "--width", "0"], "invalid width «0»")]
-    #[case::width_short_not_a_number(&["foo", "bar", "-W", "abc"], "invalid width «abc»")]
-    #[case::width_long_not_a_number(&["foo", "bar", "--width=abc"], "invalid width «abc»")]
+    #[case::tabsize_no_argument(
+        &["foo", "bar", "--tabsize"],
+        "diff: option '--tabsize' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_no_argument(
+        &["foo", "bar", "-W"],
+        "diff: option '-W' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_no_argument(
+        &["foo", "bar", "--width"],
+        "diff: option '--width' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_separate_zero(
+        &["foo", "bar", "-W", "0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_attached_zero(
+        &["foo", "bar", "-W0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_equals_zero(
+        &["foo", "bar", "--width=0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_separate_zero(
+        &["foo", "bar", "--width", "0"],
+        "diff: invalid width «0»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_short_not_a_number(
+        &["foo", "bar", "-W", "abc"],
+        "diff: invalid width «abc»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::width_long_not_a_number(
+        &["foo", "bar", "--width=abc"],
+        "diff: invalid width «abc»\ndiff: Try 'diff --help' for more information.",
+    )]
     #[case::too_many_labels(
         &["--label=a", "-L", "b", "-Lc", "foo", "bar"],
-        "too many file label options",
+        "diff: too many file label options",
     )]
     #[case::extra_operand(
         &["foo", "bar", "baz"],
@@ -876,7 +1023,31 @@ mod tests {
         &["foo", "--", "bar", "baz"],
         "diff: extra operand 'baz'\ndiff: Try 'diff --help' for more information.",
     )]
-    #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "'oops\\': Trailing backslash")]
+    #[case::unrecognized_option(
+        &["--bogus", "foo", "bar"],
+        "diff: unrecognized option '--bogus'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::invalid_context_length(
+        &["-C", "x", "foo", "bar"],
+        "diff: invalid context length 'x'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::conflicting_output_style(
+        &["-u", "-e", "foo", "bar"],
+        "diff: conflicting output style options\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::invalid_color(
+        &["--color=sometimes", "foo", "bar"],
+        "diff: invalid color 'sometimes'\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::invalid_tabsize(
+        &["--tabsize", "x", "foo", "bar"],
+        "diff: invalid tabsize «x»\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::palette_no_argument(
+        &["foo", "bar", "--palette"],
+        "diff: option '--palette' requires an argument\ndiff: Try 'diff --help' for more information.",
+    )]
+    #[case::function_line_trailing_backslash(&["-F", "oops\\", "foo", "bar"], "diff: 'oops\\': Trailing backslash")]
     fn error_message(#[case] args: &[&str], #[case] expected: &str) {
         assert_eq!(parse(args), Err(expected.to_string()));
     }
@@ -886,7 +1057,9 @@ mod tests {
     #[case::usize_max(usize::MAX)]
     fn tabsize_too_large(#[case] tabsize: usize) {
         assert_eq!(
-            Err(format!("invalid tabsize «{tabsize}»")),
+            Err(format!(
+                "diff: invalid tabsize «{tabsize}»\ndiff: Try 'diff --help' for more information."
+            )),
             parse(&[&format!("--tabsize={tabsize}"), "foo", "bar"])
         );
     }
@@ -1025,6 +1198,25 @@ mod tests {
         }
     }
 
+    // The most white space any option ignores wins, whatever the order.
+    #[rstest]
+    #[case::none(&[], IgnoreWhiteSpace::None)]
+    #[case::trailing(&["-Z"], IgnoreWhiteSpace::Trailing)]
+    #[case::trailing_long(&["--ignore-trailing-space"], IgnoreWhiteSpace::Trailing)]
+    #[case::change(&["-b"], IgnoreWhiteSpace::Change)]
+    #[case::change_long(&["--ignore-space-change"], IgnoreWhiteSpace::Change)]
+    #[case::all(&["-w"], IgnoreWhiteSpace::All)]
+    #[case::all_long(&["--ignore-all-space"], IgnoreWhiteSpace::All)]
+    #[case::change_then_trailing(&["-b", "-Z"], IgnoreWhiteSpace::Change)]
+    #[case::all_then_change(&["-w", "-b"], IgnoreWhiteSpace::All)]
+    fn ignore_white_space(#[case] args: &[&str], #[case] expected: IgnoreWhiteSpace) {
+        let args = std::iter::once("diff")
+            .chain(args.iter().copied())
+            .chain(["foo", "bar"]);
+        let params = parse_params(args.map(os).peekable()).unwrap();
+        assert_eq!(params.ignore_white_space, expected);
+    }
+
     #[rstest]
     #[case::short_separate(&["-S", "mid"])]
     #[case::short_attached(&["-Smid"])]
@@ -1084,7 +1276,7 @@ mod tests {
         // Invalid BRE is a usage error.
         assert_eq!(
             parse(&["-Ix", "-I\\"]),
-            Err("'\\': Trailing backslash".to_string())
+            Err("diff: '\\': Trailing backslash".to_string())
         );
     }
 

@@ -250,6 +250,7 @@ fn push_output<T: Write>(
     left_ln: &[u8],
     right_ln: &[u8],
     symbol: u8,
+    is_last_row: bool,
     output: &mut T,
     config: &Config,
 ) -> std::io::Result<()> {
@@ -262,17 +263,8 @@ fn push_output<T: Write>(
     let half_width = config.sdiff_half_width;
     let column_two_offset = config.sdiff_column_two_offset;
     let separator_pos = config.separator_pos;
-    let put_new_line = true; // should be false when | is allowed
-
-    // this involves a lot of the '|' mark, however, as it is not active,
-    // it is better to deactivate it as it introduces visual bug if
-    // the line is empty.
-    // if !left_ln.is_empty() {
-    //     put_new_line = put_new_line || (left_ln.last() == Some(&b'\n'));
-    // }
-    // if !right_ln.is_empty() {
-    //     put_new_line = put_new_line || (right_ln.last() == Some(&b'\n'));
-    // }
+    // Only the last row may end without a newline, when neither side has one.
+    let put_new_line = !is_last_row || left_ln.ends_with(b"\n") || right_ln.ends_with(b"\n");
 
     process_half_line(
         left_ln,
@@ -351,16 +343,17 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
-    for result in crate::lcs::diff_slices(&left_lines, &right_lines, |line| line.key()) {
-        match result {
-            Result::Left(left_ln) => push_output(left_ln.raw, b"", b'<', output, &config).unwrap(),
-            Result::Right(right_ln) => {
-                push_output(b"", right_ln.raw, b'>', output, &config).unwrap()
-            }
-            Result::Both(left_ln, right_ln) => {
-                push_output(left_ln.raw, right_ln.raw, b' ', output, &config).unwrap()
-            }
-        }
+    let mut results = crate::lcs::diff_slices(&left_lines, &right_lines, |line| line.key())
+        .into_iter()
+        .peekable();
+    while let Some(result) = results.next() {
+        let (left_ln, right_ln, symbol) = match result {
+            Result::Left(left_ln) => (left_ln.raw, &b""[..], b'<'),
+            Result::Right(right_ln) => (&b""[..], right_ln.raw, b'>'),
+            Result::Both(left_ln, right_ln) => (left_ln.raw, right_ln.raw, b' '),
+        };
+        let is_last_row = results.peek().is_none();
+        push_output(left_ln, right_ln, symbol, is_last_row, output, &config).unwrap();
     }
 
     vec![]
@@ -372,6 +365,14 @@ mod tests {
 
     use super::*;
     use rstest::rstest;
+
+    // Lines read from a file keep their trailing newline.
+    fn terminated(text: &str) -> String {
+        match text {
+            "" => String::new(),
+            _ => format!("{text}\n"),
+        }
+    }
 
     mod format_tabs_and_spaces {
         use super::*;
@@ -616,13 +617,32 @@ mod tests {
             };
             let mut buf = vec![];
             push_output(
-                left_ln.as_bytes(),
-                right_ln.as_bytes(),
+                terminated(left_ln).as_bytes(),
+                terminated(right_ln).as_bytes(),
                 symbol,
+                true,
                 &mut buf,
                 &config,
             )
             .unwrap();
+            assert_eq!(buf, expected.as_bytes());
+        }
+
+        #[rstest]
+        #[case::added_without_newline(b"", b"bar", b'>', "\t\t\t\t\t\t\t      >\tbar")]
+        #[case::deleted_without_newline(b"bar", b"", b'<', "bar\t\t\t\t\t\t\t      <")]
+        #[case::equal_without_newline(b"bar", b"bar", b' ', "bar\t\t\t\t\t\t\t\tbar")]
+        #[case::only_left_terminated(b"bar\n", b"bar", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        #[case::only_right_terminated(b"bar", b"bar\n", b'|', "bar\t\t\t\t\t\t\t      |\tbar\n")]
+        fn output_without_trailing_newline(
+            #[case] left_ln: &[u8],
+            #[case] right_ln: &[u8],
+            #[case] symbol: u8,
+            #[case] expected: &str,
+        ) {
+            let mut buf = vec![];
+            let config = Config::default();
+            push_output(left_ln, right_ln, symbol, true, &mut buf, &config).unwrap();
             assert_eq!(buf, expected.as_bytes());
         }
     }
@@ -674,9 +694,9 @@ mod tests {
         #[case::interleaved_add_remove(
             "A\nB\nC\nD",
             "B\nX\nD\nY",
-            7,
-            3,
-            3,
+            6,
+            2,
+            2,
             &[("A", 1), ("X", 1), ("Y", 1)]
         )]
         #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 7, 3, 3, &[])]
@@ -716,8 +736,8 @@ mod tests {
             let params = generate_params();
             let mut output = vec![];
             diff(
-                from_file.as_bytes(),
-                to_file.as_bytes(),
+                terminated(from_file).as_bytes(),
+                terminated(to_file).as_bytes(),
                 &mut output,
                 &params,
             );
