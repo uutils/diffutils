@@ -301,6 +301,38 @@ fn push_output<T: Write>(
     Ok(())
 }
 
+fn flush_changes<T: Write>(
+    deleted: &mut Vec<&[u8]>,
+    added: &mut Vec<&[u8]>,
+    ends_output: bool,
+    output: &mut T,
+    config: &Config,
+) {
+    let paired = deleted.len().min(added.len());
+    let rows = deleted.len().max(added.len());
+    for row in 0..rows {
+        let left_ln = deleted.get(row).copied().unwrap_or_default();
+        let right_ln = added.get(row).copied().unwrap_or_default();
+        let marker = if row < paired {
+            // '/' when only the right line lacks a trailing newline, '\\' when only the
+            // left one does.
+            match (left_ln.ends_with(b"\n"), right_ln.ends_with(b"\n")) {
+                (true, false) => b'/',
+                (false, true) => b'\\',
+                _ => b'|',
+            }
+        } else if right_ln.is_empty() {
+            b'<'
+        } else {
+            b'>'
+        };
+        let is_last_row = ends_output && row + 1 == rows;
+        push_output(left_ln, right_ln, marker, is_last_row, output, config).unwrap();
+    }
+    deleted.clear();
+    added.clear();
+}
+
 pub fn diff<T: Write>(
     from_file: &[u8],
     to_file: &[u8],
@@ -323,38 +355,38 @@ pub fn diff<T: Write>(
 
     /*
     DISCLAIMER:
-    Currently the diff engine does not produce results like the diff engine used in GNU diff,
-    so some results may be inaccurate. For example, the line difference marker "|", according
-    to the GNU documentation, appears when the same lines (only the actual line, although the
-    relative line may change the result, so occasionally '|' markers appear with the same lines)
-    are different but exist in both files. In the current solution the same result cannot be
-    obtained because the diff engine does not return Both if both exist but are different,
-    but instead returns a Left and a Right for each one, implying that two lines were added
-    and deleted. Furthermore, the GNU diff program apparently stores some internal state
-    (this internal state is just a note about how the diff engine works) about the lines.
-    For example, an added or removed line directly counts in the line query of the original
-    lines to be printed in the output. Because of this imbalance caused by additions and
-    deletions, the characters ( and ) are introduced. They basically represent lines without
-    context, which have lost their pair in the other file due to additions or deletions. Anyway,
-    my goal with this disclaimer is to warn that for some reason, whether it's the diff engine's
-    inability to determine and predict/precalculate the result of GNU's sdiff, with this software it's
-    not possible to reproduce results that are 100% faithful to GNU's, however, the basic premise
-    e of side diff of showing added and removed lines and creating edit scripts is totally possible.
-    More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
-    the goals of this project : )
+    The diff engine used here is not the one of GNU diff, so some results may differ. The
+    engine never reports a changed line: it reports it as deleted and added. The '|' marker
+    is obtained by pairing these lines by position within each run of changes, and GNU diff
+    may align or pair the lines of the two files differently.
     */
+    // A run of deleted and added lines is printed as rows paired by position, with a '|'
+    // marker, followed by the unpaired lines with '<' or '>'.
+    let mut deleted: Vec<&[u8]> = Vec::new();
+    let mut added: Vec<&[u8]> = Vec::new();
     let mut results = diff::slice(&left_lines, &right_lines)
         .into_iter()
         .peekable();
     while let Some(result) = results.next() {
-        let (left_ln, right_ln, symbol) = match result {
-            Result::Left(left_ln) => (left_ln.raw, &b""[..], b'<'),
-            Result::Right(right_ln) => (&b""[..], right_ln.raw, b'>'),
-            Result::Both(left_ln, right_ln) => (left_ln.raw, right_ln.raw, b' '),
-        };
-        let is_last_row = results.peek().is_none();
-        push_output(left_ln, right_ln, symbol, is_last_row, output, &config).unwrap();
+        match result {
+            Result::Left(left_ln) => deleted.push(left_ln.raw),
+            Result::Right(right_ln) => added.push(right_ln.raw),
+            Result::Both(left_ln, right_ln) => {
+                flush_changes(&mut deleted, &mut added, false, output, &config);
+                let is_last_row = results.peek().is_none();
+                push_output(
+                    left_ln.raw,
+                    right_ln.raw,
+                    b' ',
+                    is_last_row,
+                    output,
+                    &config,
+                )
+                .unwrap()
+            }
+        }
     }
+    flush_changes(&mut deleted, &mut added, true, output, &config);
 
     vec![]
 }
@@ -676,61 +708,67 @@ mod tests {
         }
 
         #[rstest]
-        #[case::equal_lines("equal", "equal", 1, 0, 0, &[("equal", 2)])]
-        #[case::different_lines("eq", "ne", 2, 1, 1, &[("eq", 1), ("ne", 1)])]
-        #[case::added_line("", "new line", 1, 0, 1, &[("new line", 1)])]
-        #[case::removed_line("old line", "", 1, 1, 0, &[("old line", 1)])]
-        #[case::multiple_changes("line1\nline2\nline3", "line1\nmodified\nline4", 5, 2, 2, &[])]
+        #[case::equal_lines("equal", "equal", 1, 0, 0, 0, &[("equal", 2)])]
+        #[case::different_lines("eq", "ne", 1, 0, 0, 1, &[("eq", 1), ("ne", 1)])]
+        #[case::added_line("", "new line", 1, 0, 1, 0, &[("new line", 1)])]
+        #[case::removed_line("old line", "", 1, 1, 0, 0, &[("old line", 1)])]
+        #[case::multiple_changes("line1\nline2\nline3", "line1\nmodified\nline4", 3, 0, 0, 2, &[])]
         #[case::unicode_and_special_chars(
             "á\t€",
             "€\t😊",
-            2,
             1,
+            0,
+            0,
             1,
             &[("á", 1), ("€", 2), ("😊", 1)]
         )]
-        #[case::mixed_whitespace("  \tspaces", "\t\t tabs", 2, 1, 1, &[("spaces", 1), ("tabs", 1)])]
-        #[case::partially_matching_lines("match\nchange", "match\nupdated", 3, 1, 1, &[("match", 2)])]
+        #[case::mixed_whitespace("  \tspaces", "\t\t tabs", 1, 0, 0, 1, &[("spaces", 1), ("tabs", 1)])]
+        #[case::partially_matching_lines("match\nchange", "match\nupdated", 2, 0, 0, 1, &[("match", 2)])]
         #[case::interleaved_add_remove(
             "A\nB\nC\nD",
             "B\nX\nD\nY",
-            6,
-            2,
-            2,
+            5,
+            1,
+            1,
+            1,
             &[("A", 1), ("X", 1), ("Y", 1)]
         )]
-        #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 7, 3, 3, &[])]
+        #[case::swapped_lines("1\n2\n3\n4", "4\n3\n2\n1", 7, 3, 3, 0, &[])]
         #[case::gap_between_changes(
             "Start\nKeep1\nRemove\nKeep2\nEnd",
             "Start\nNew1\nKeep1\nKeep2\nNew2\nEnd",
             7,
             1,
             2,
+            0,
             &[("Remove", 1), ("New1", 1), ("New2", 1)]
         )]
         #[case::mixed_operations_complex(
             "Same\nOld1\nSameMid\nOld2\nSameEnd",
             "Same\nNew1\nSameMid\nNew2\nNew3\nSameEnd",
-            8,
+            6,
+            0,
+            1,
             2,
-            3,
             &[]
         )]
         #[case::insert_remove_middle(
             "Header\nContent1\nFooter",
             "Header\nContent2\nFooter",
-            4,
-            1,
+            3,
+            0,
+            0,
             1,
             &[("Content1", 1), ("Content2", 1)]
         )]
-        #[case::multiple_adjacent_changes("A\nB\nC\nD\nE", "A\nX\nY\nD\nZ", 8, 3, 3, &[])]
+        #[case::multiple_adjacent_changes("A\nB\nC\nD\nE", "A\nX\nY\nD\nZ", 5, 0, 0, 3, &[])]
         fn output(
             #[case] from_file: &str,
             #[case] to_file: &str,
             #[case] lines: usize,
             #[case] removed: usize,
             #[case] added: usize,
+            #[case] changed: usize,
             #[case] words: &[(&str, usize)],
         ) {
             let params = generate_params();
@@ -745,6 +783,7 @@ mod tests {
             assert_eq!(calc_lines(&output), lines);
             assert_eq!(contains_string(&output, "<"), removed);
             assert_eq!(contains_string(&output, ">"), added);
+            assert_eq!(contains_string(&output, "|"), changed);
             for (word, count) in words {
                 assert_eq!(contains_string(&output, word), *count, "{word:?}");
             }
