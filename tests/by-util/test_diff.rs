@@ -1041,6 +1041,85 @@ fn sdiff_last_line_without_newline(#[case] old: &str, #[case] new: &str, #[case]
         .stdout_is(expected);
 }
 
+#[test]
+fn sdiff_different_files_exit_failure() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "first\n");
+    at.write("file2", "second\n");
+
+    ts.ucmd().args(&["-y", "file1", "file2"]).fails_with_code(1);
+}
+
+#[test]
+fn sdiff_report_identical_files_with_differences() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "first\n");
+    at.write("file2", "second\n");
+
+    ts.ucmd()
+        .args(&["-s", "-y", "--width=40", "file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("first\t\t   <\n\t\t   >\tsecond\n");
+}
+
+#[test]
+fn sdiff_brief_identical_files() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "same\n");
+    at.write("file2", "same\n");
+
+    ts.ucmd()
+        .args(&["-q", "-y", "file1", "file2"])
+        .succeeds()
+        .stdout_is("");
+}
+
+#[test]
+fn sdiff_brief_different_files_exit_failure() {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "first\n");
+    at.write("file2", "second\n");
+
+    ts.ucmd()
+        .args(&["-q", "-y", "file1", "file2"])
+        .fails_with_code(1)
+        .stdout_is("Files file1 and file2 differ\n");
+}
+
+#[test]
+fn sdiff_recursive_brief_different_files() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("left");
+    at.mkdir("right");
+    at.write("left/file", "first\n");
+    at.write("right/file", "second\n");
+
+    ts.ucmd()
+        .args(&["-q", "-r", "-y", "left", "right"])
+        .fails_with_code(1)
+        .stdout_is(format!(
+            "Files left{sep}file and right{sep}file differ\n",
+            sep = std::path::MAIN_SEPARATOR
+        ));
+}
+
+#[test]
+fn sdiff_recursive_header() {
+    let (at, ts) = at_and_ts!();
+    at.mkdir("left");
+    at.mkdir("right");
+    at.write("left/file", "first\n");
+    at.write("right/file", "second\n");
+
+    ts.ucmd()
+        .args(&["-r", "-y", "left", "right"])
+        .fails_with_code(1)
+        .stdout_contains(format!(
+            "diff -r -y left{0}file right{0}file\n",
+            std::path::MAIN_SEPARATOR
+        ));
+}
+
 #[rstest]
 #[case::delete_and_append(
     "north\neast\nsouth\nwest\n",
@@ -1683,7 +1762,7 @@ fn width_option_forms() {
             .arg("-y")
             .args(args)
             .args(&["w1", "w2"])
-            .succeeds()
+            .fails_with_code(1)
             .stderr_is("")
             // Note: GNU diff side-by-side format prints changed lines side-by-side
             // (e.g. "x     |\ty\n", see #396), while uutils side_diff currently emits

@@ -5,7 +5,7 @@
 
 use core::cmp::{max, min};
 use diff::Result;
-use std::{io::Write, vec};
+use std::io::Write;
 use unicode_width::UnicodeWidthStr;
 
 use crate::params::Params;
@@ -301,12 +301,8 @@ fn push_output<T: Write>(
     Ok(())
 }
 
-pub fn diff<T: Write>(
-    from_file: &[u8],
-    to_file: &[u8],
-    output: &mut T,
-    params: &Params,
-) -> Vec<u8> {
+/// Writes the side by side diff to `output` and returns whether the files differ.
+pub fn diff<T: Write>(from_file: &[u8], to_file: &[u8], output: &mut T, params: &Params) -> bool {
     //      ^ The left file  ^ The right file
 
     let mut left_lines = comparison_lines_inclusive(from_file, params);
@@ -343,10 +339,12 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
+    let mut different = false;
     let mut results = diff::slice(&left_lines, &right_lines)
         .into_iter()
         .peekable();
     while let Some(result) = results.next() {
+        different |= !matches!(&result, Result::Both(..));
         let (left_ln, right_ln, symbol) = match result {
             Result::Left(left_ln) => (left_ln.raw, &b""[..], b'<'),
             Result::Right(right_ln) => (&b""[..], right_ln.raw, b'>'),
@@ -356,7 +354,7 @@ pub fn diff<T: Write>(
         push_output(left_ln, right_ln, symbol, is_last_row, output, &config).unwrap();
     }
 
-    vec![]
+    different
 }
 
 #[cfg(test)]
