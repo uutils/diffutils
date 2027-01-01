@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::iter::Peekable;
 use std::process::ExitCode;
-use std::{cmp, fs, io};
+use std::{fs, io};
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -323,10 +323,15 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut from = prepare_reader(&params.from, &params.skip_a, params)?;
     let mut to = prepare_reader(&params.to, &params.skip_b, params)?;
 
-    let mut offset_width = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
+    let limit = params.max_bytes.unwrap_or(BytesLimitU64::MAX);
 
-    let a_size = regular_file_size(&params.from);
-    let b_size = regular_file_size(&params.to);
+    // How many bytes of a regular file there are to compare, up to the limit.
+    let bytes_to_compare = |path, skip: Option<SkipU64>| {
+        let size = regular_file_size(path)?;
+        Some(limit.min(size.saturating_sub(skip.unwrap_or(0))))
+    };
+    let a_size = bytes_to_compare(&params.from, params.skip_a);
+    let b_size = bytes_to_compare(&params.to, params.skip_b);
 
     // If the files have different sizes, we already know they are not identical. If we have not
     // been asked to show even the first difference, we can quit early.
@@ -339,13 +344,11 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     // Like GNU cmp, size the offset column from every operand that is a regular file, so that
     // standard input or a pipe on one side does not widen it to the u64::MAX width. The offsets
     // count from the end of the skipped bytes.
-    for (size, skip) in [(a_size, params.skip_a), (b_size, params.skip_b)] {
-        if let Some(size) = size {
-            let left = size.saturating_sub(skip.unwrap_or(0));
-            offset_width = cmp::min(left, offset_width);
-        }
-    }
-
+    let offset_width = [a_size, b_size]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(limit);
     let offset_width = 1 + offset_width.checked_ilog10().unwrap_or(1) as usize;
 
     // Capacity calc: at_byte width + 2 x 3-byte octal numbers + 2 x 4-byte value + 4 spaces
@@ -360,6 +363,15 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
     let mut stdout = BufWriter::new(io::stdout().lock());
     let mut compare = Cmp::Equal;
     loop {
+        // Once the limit is reached, don't wait for more input.
+        if at_byte > 1
+            && params
+                .max_bytes
+                .is_some_and(|max_bytes| at_byte > max_bytes)
+        {
+            break;
+        }
+
         // Fill up our buffers.
         let from_buf = from
             .fill_buf()
@@ -368,6 +380,10 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
         let to_buf = to
             .fill_buf()
             .map_err(|e| format_failure_to_read_input_file(&params.executable, &params.to, &e))?;
+
+        if params.max_bytes == Some(0) {
+            break;
+        }
 
         // Check for EOF conditions.
         if from_buf.is_empty() && to_buf.is_empty() {
@@ -388,6 +404,9 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
         // Fast path - for long files in which almost all bytes are the same we
         // can do a direct comparison to let the compiler optimize.
         let consumed = std::cmp::min(from_buf.len(), to_buf.len());
+        let consumed = params.max_bytes.map_or(consumed, |max_bytes| {
+            consumed.min(usize::try_from(max_bytes - (at_byte - 1)).unwrap_or(usize::MAX))
+        });
         if from_buf[..consumed] == to_buf[..consumed] {
             let last = from_buf[..consumed].last().unwrap();
 
@@ -398,12 +417,6 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
 
             start_of_line = *last == b'\n';
 
-            if let Some(max_bytes) = params.max_bytes {
-                if at_byte > max_bytes {
-                    break;
-                }
-            }
-
             from.consume(consumed);
             to.consume(consumed);
 
@@ -412,7 +425,7 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
 
         // Iterate over the buffers, the zip iterator will stop us as soon as the
         // first one runs out.
-        for (&from_byte, &to_byte) in from_buf.iter().zip(to_buf.iter()) {
+        for (&from_byte, &to_byte) in from_buf[..consumed].iter().zip(&to_buf[..consumed]) {
             if from_byte != to_byte {
                 compare = Cmp::Different;
 
@@ -444,12 +457,6 @@ pub fn cmp(params: &Params) -> Result<Cmp, String> {
             }
 
             at_byte += 1;
-
-            if let Some(max_bytes) = params.max_bytes {
-                if at_byte > max_bytes {
-                    break;
-                }
-            }
         }
 
         // Notify our readers about the bytes we went over.
