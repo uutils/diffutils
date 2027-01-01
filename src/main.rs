@@ -19,6 +19,7 @@ mod diff;
 mod dir_diff;
 mod ed_diff;
 mod ifdef_diff;
+mod lcs;
 mod macros;
 mod normal_diff;
 mod params;

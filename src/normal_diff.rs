@@ -64,7 +64,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     }
 
     let newline_matters = !params.newline_at_eof_is_white_space();
-    for result in diff::slice(&expected_lines, &actual_lines) {
+    for result in crate::lcs::diff_slices(&expected_lines, &actual_lines, |line| line.key()) {
         match result {
             diff::Result::Left(str) => {
                 if !mismatch.actual.is_empty() && !mismatch.actual_missing_nl {

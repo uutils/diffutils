@@ -343,7 +343,7 @@ pub fn diff<T: Write>(
     More studies are needed to cover GNU diff side by side with 100% accuracy, which is one of
     the goals of this project : )
     */
-    let mut results = diff::slice(&left_lines, &right_lines)
+    let mut results = crate::lcs::diff_slices(&left_lines, &right_lines, |line| line.key())
         .into_iter()
         .peekable();
     while let Some(result) = results.next() {

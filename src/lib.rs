@@ -4,6 +4,7 @@ pub mod color;
 pub mod context_diff;
 pub mod ed_diff;
 pub mod ifdef_diff;
+pub mod lcs;
 pub mod macros;
 pub mod normal_diff;
 pub mod params;
