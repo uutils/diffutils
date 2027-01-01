@@ -219,7 +219,7 @@ impl<'a> PartialEq for ComparisonLine<'a> {
     }
 }
 
-/// Compares lines like [`diff::slice`], except that when only one of two
+/// Compares lines like [`crate::lcs::diff_slices`], except that when only one of two
 /// common lines lacks its newline, they are a deletion and an insertion.
 /// `expected_missing_nl` and `actual_missing_nl` tell whether the last line of
 /// each file lacks its newline.
@@ -229,7 +229,7 @@ pub fn compare_lines<'a, 'b>(
     expected_missing_nl: bool,
     actual_missing_nl: bool,
 ) -> Vec<diff::Result<&'b ComparisonLine<'a>>> {
-    let mut edits = diff::slice(expected, actual);
+    let mut edits = crate::lcs::diff_slices(expected, actual, ComparisonLine::key);
     if expected_missing_nl || actual_missing_nl {
         let is_last = |line, lines: &'b [ComparisonLine<'a>]| {
             lines.last().is_some_and(|last| std::ptr::eq(line, last))
