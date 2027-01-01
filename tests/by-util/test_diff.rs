@@ -139,6 +139,25 @@ fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&st
         .stdout_is("Files file1 and file2 differ\n");
 }
 
+#[rstest]
+#[case::ignored_case(&["-i"], 0, "")]
+#[case::unmatched_ignore(&["-I", "three"], 1, "Files file1 and file2 differ\n")]
+fn brief_honors_ignore_options(
+    #[case] options: &[&str],
+    #[case] status: i32,
+    #[case] output: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "one\ntwo\n");
+    at.write("file2", "one\nTWO\n");
+    let result = ts
+        .ucmd()
+        .args(options)
+        .args(&["-q", "file1", "file2"])
+        .run();
+    result.code_is(status).stdout_is(output);
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).
