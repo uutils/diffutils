@@ -6,7 +6,9 @@
 use crate::color::{colorize, ColorWhen, Palette, PaletteError};
 use crate::params::{parse_params, Format, MissingFile, Params};
 use crate::utils::{report_failure_to_read_input_file, strip_trailing_cr};
-use crate::{context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, side_diff, unified_diff};
+use crate::{
+    context_diff, dir_diff, ed_diff, ifdef_diff, normal_diff, rcs_diff, side_diff, unified_diff,
+};
 use std::env::ArgsOs;
 use std::ffi::OsString;
 use std::fs;
@@ -56,7 +58,7 @@ pub fn main(opts: Peekable<ArgsOs>) -> ExitCode {
     if !params.ignore_matching_lines.is_empty()
         && !matches!(
             params.format,
-            Format::Normal | Format::Unified | Format::Context
+            Format::Normal | Format::Unified | Format::Context | Format::Rcs
         )
     {
         eprintln!("--ignore-matching-lines is not supported with this output format yet");
@@ -221,6 +223,7 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         Format::Unified => unified_diff::diff(&from_content, &to_content, params),
         Format::Context => context_diff::diff(&from_content, &to_content, params),
         Format::Ed => ed_diff::diff(&from_content, &to_content, params),
+        Format::Rcs => rcs_diff::diff(&from_content, &to_content, params),
         Format::Ifdef => {
             let (res, differs) = ifdef_diff::diff(&from_content, &to_content, params);
             ifdef_differs = differs;

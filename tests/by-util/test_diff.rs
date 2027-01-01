@@ -18,7 +18,7 @@ fn version(#[values("-v", "--version")] arg: &str) {
 }
 
 #[rstest]
-fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
+fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"], &["-n"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
     at.touch("file");
     ts.ucmd()
@@ -31,7 +31,7 @@ fn no_differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str])
 // The same file, then two files with the same content.
 #[rstest]
 fn no_differences_report_identical_files(
-    #[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str],
+    #[values(&[][..], &["-u"], &["-c"], &["-e"], &["-n"])] format: &[&str],
     #[values("file1", "file2")] second: &str,
 ) {
     let (at, ts) = at_and_ts!();
@@ -124,7 +124,7 @@ fn stdin_twice_normal_prints_nothing() {
 }
 
 #[rstest]
-fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
+fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"], &["-n"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
     at.write("file1", "foo\n");
     at.write("file2", "bar\n");
@@ -136,7 +136,7 @@ fn differences(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
 }
 
 #[rstest]
-fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"])] format: &[&str]) {
+fn differences_brief(#[values(&[][..], &["-u"], &["-c"], &["-e"], &["-n"])] format: &[&str]) {
     let (at, ts) = at_and_ts!();
     at.write("file1", "foo\n");
     at.write("file2", "bar\n");
@@ -187,6 +187,27 @@ fn missing_newline_ed_brief() {
         .fails_with_code(2)
         .stdout_is("Files file1 and file2 differ\n")
         .stderr_is("diff: file1: No newline at end of file\n\n");
+}
+
+#[rstest]
+#[case::changed("a\nb\n", "a\nc\n", &[], "d2 1\na2 1\nc\n")]
+// The last line is written without its newline, and that is not an error.
+#[case::missing_newline("a\nb\n", "a\nc", &[], "d2 1\na2 1\nc")]
+#[case::expand_tabs("a\n", "a\n\tb\n", &["-t"], "a1 1\n        b\n")]
+#[case::ignore_matching_lines("a\nb\nc\n", "x\nb\ny\n", &["-I", "[ax]"], "d3 1\na3 1\ny\n")]
+#[case::brief("a\n", "b\n", &["-q"], "Files file1 and file2 differ\n")]
+fn rcs(#[case] from: &str, #[case] to: &str, #[case] options: &[&str], #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", from);
+    at.write("file2", to);
+    for option in ["-n", "--rcs"] {
+        ts.ucmd()
+            .arg(option)
+            .args(options)
+            .args(&["file1", "file2"])
+            .fails_with_code(1)
+            .stdout_only(expected);
+    }
 }
 
 #[test]
@@ -1201,7 +1222,7 @@ fn ignore_matching_lines_invalid_re() {
 // GNU diff exits with 0 when every change is ignored, in all formats.
 #[rstest]
 fn ignore_matching_lines_all_filtered(
-    #[values("--normal", "-u", "-c")] format: &str,
+    #[values("--normal", "-u", "-c", "-n")] format: &str,
     #[values("-a", "-q")] report: &str,
 ) {
     let (at, ts) = at_and_ts!();
@@ -1835,7 +1856,7 @@ fn ignore_tab_expansion() {
     }
 
     // Supported in multiple output formats
-    for format in ["-u", "-c", "-e"] {
+    for format in ["-u", "-c", "-e", "-n"] {
         ts.ucmd()
             .args(&["-E", format, "a", "b"])
             .succeeds()
