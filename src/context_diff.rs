@@ -123,8 +123,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let mut line_number_actual = 1;
     // the common lines before the current one, at most `context_size` of them,
     // each with whether it is its file's last line and lacks its newline
-    let mut context_queue: VecDeque<(&[u8], &[u8], bool, bool)> =
-        VecDeque::with_capacity(context_size);
+    let mut context_queue: VecDeque<(&[u8], &[u8], bool, bool)> = VecDeque::new();
     // more than any gap within a hunk, so that the first change starts a hunk
     let mut lines_since_mismatch = max_hunk_gap(context_size, false) + 1;
     let mut results = Vec::new();

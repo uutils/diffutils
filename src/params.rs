@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::iter::Peekable;
+use std::num::IntErrorKind;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -687,6 +688,23 @@ struct DiffStyleMatch {
     next_param_consumed: bool,
 }
 
+/// Largest context count kept, so that `2 * count + 1` cannot overflow.
+const MAX_CONTEXT_COUNT: usize = usize::MAX / 4;
+
+/// Parses a context count, clamping one that is too large.
+fn parse_context_count(count: &str) -> Result<usize, String> {
+    match count.parse::<usize>() {
+        Ok(count) => Ok(count.min(MAX_CONTEXT_COUNT)),
+        Err(e)
+            if *e.kind() == IntErrorKind::PosOverflow
+                && count.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Ok(MAX_CONTEXT_COUNT)
+        }
+        Err(_) => Err(format!("invalid context length '{count}'")),
+    }
+}
+
 fn match_context_diff_params(
     param: &OsString,
     next_param: Option<&OsString>,
@@ -708,19 +726,14 @@ fn match_context_diff_params(
             .or(captures.name("num3"));
         if let Some(numvalue) = num {
             if !numvalue.as_str().is_empty() {
-                context_count = Some(numvalue.as_str().parse::<usize>().unwrap());
+                context_count = Some(parse_context_count(numvalue.as_str())?);
             }
         }
         if param == "-C" {
             if let Some(p) = next_param {
                 let size_str = p.to_string_lossy();
-                match size_str.parse::<usize>() {
-                    Ok(context_size) => {
-                        context_count = Some(context_size);
-                        next_param_consumed = true;
-                    }
-                    Err(_) => return Err(format!("invalid context length '{size_str}'")),
-                }
+                context_count = Some(parse_context_count(&size_str)?);
+                next_param_consumed = true;
             }
         }
     }
@@ -752,19 +765,14 @@ fn match_unified_diff_params(
             .or(captures.name("num3"));
         if let Some(numvalue) = num {
             if !numvalue.as_str().is_empty() {
-                context_count = Some(numvalue.as_str().parse::<usize>().unwrap());
+                context_count = Some(parse_context_count(numvalue.as_str())?);
             }
         }
         if param == "-U" {
             if let Some(p) = next_param {
                 let size_str = p.to_string_lossy();
-                match size_str.parse::<usize>() {
-                    Ok(context_size) => {
-                        context_count = Some(context_size);
-                        next_param_consumed = true;
-                    }
-                    Err(_) => return Err(format!("invalid context length '{size_str}'")),
-                }
+                context_count = Some(parse_context_count(&size_str)?);
+                next_param_consumed = true;
             }
         }
     }
