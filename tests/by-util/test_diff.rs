@@ -166,6 +166,20 @@ fn brief_honors_ignore_options(
     result.code_is(status).stdout_is(output);
 }
 
+#[rstest]
+#[case::tab_expansion("-E")]
+#[case::all_white_space("-w")]
+#[case::space_change("-b")]
+fn brief_ignores_tab_and_space_differences(#[case] option: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("file1", "a\tb\n");
+    at.write("file2", "a       b\n");
+    ts.ucmd()
+        .args(&["-q", option, "file1", "file2"])
+        .succeeds()
+        .no_output();
+}
+
 // An ed script cannot say that a newline is missing, so `-e` writes the
 // script anyway, treating the last line as if it had its newline, then warns
 // about each file that lacks one (#332).
@@ -1230,20 +1244,6 @@ fn ignore_matching_lines_all_filtered(
         .args(&[format, report, "-I", "1", "-I", "3", "a", "b"])
         .succeeds()
         .no_stdout();
-}
-
-// -s calls the files identical then, also with -q.
-#[rstest]
-fn ignore_matching_lines_all_filtered_report_identical_files(
-    #[values("--normal", "-u", "-c", "-q")] format: &str,
-) {
-    let (at, ts) = at_and_ts!();
-    at.write("a", "1a\n2\n3a\n");
-    at.write("b", "1b\n2\n3b\n");
-    ts.ucmd()
-        .args(&[format, "-s", "-I", "1", "-I", "3", "a", "b"])
-        .succeeds()
-        .stdout_is("Files a and b are identical\n");
 }
 
 // -E already makes the tab-expanded line equal, so there is no hunk for

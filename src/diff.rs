@@ -219,7 +219,7 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
             params.format,
             Format::Normal | Format::Unified | Format::Context
         )
-        && !params.ignore_case
+        && params.compares_lines_as_is()
         && params.ignore_matching_lines.is_empty()
     {
         print_files_differ("Files", params);
