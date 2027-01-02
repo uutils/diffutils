@@ -1246,6 +1246,20 @@ fn ignore_matching_lines_all_filtered(
         .no_stdout();
 }
 
+// -s calls the files identical then, also with -q.
+#[rstest]
+fn ignore_matching_lines_all_filtered_report_identical_files(
+    #[values("--normal", "-u", "-c", "-q")] format: &str,
+) {
+    let (at, ts) = at_and_ts!();
+    at.write("a", "1a\n2\n3a\n");
+    at.write("b", "1b\n2\n3b\n");
+    ts.ucmd()
+        .args(&[format, "-s", "-I", "1", "-I", "3", "a", "b"])
+        .succeeds()
+        .stdout_is("Files a and b are identical\n");
+}
+
 // -E already makes the tab-expanded line equal, so there is no hunk for
 // -I to drop: the exit status must stay 0 instead of guessing from -I
 // being set.
