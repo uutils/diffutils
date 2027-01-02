@@ -170,27 +170,33 @@ fn ignore_case_is_posix(params: &Params) -> bool {
 
 /// Wraps `lines` for comparison according to `params`.
 fn wrap_lines<'a>(
-    lines: impl Iterator<Item = &'a [u8]>,
+    lines: impl Iterator<Item = (&'a [u8], &'a [u8])>,
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
     // Usually nothing is ignored; check that once per file, not per line.
     if params.compares_lines_as_is() {
         return lines
-            .map(|raw| ComparisonLine {
+            .map(|(raw, line)| ComparisonLine {
                 raw,
-                key: Cow::Borrowed(raw),
+                key: Cow::Borrowed(line),
             })
             .collect();
     }
     let posix = ignore_case_is_posix(params);
     lines
-        .map(|line| ComparisonLine::new(line, params, posix))
+        .map(|(raw, line)| ComparisonLine {
+            raw,
+            ..ComparisonLine::new(line, params, posix)
+        })
         .collect()
 }
 
 /// Splits `content` into lines wrapped for comparison according to `params`.
 pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
-    wrap_lines(content.split(|&c| c == b'\n'), params)
+    wrap_lines(
+        content.split(|&c| c == b'\n').map(|line| (line, line)),
+        params,
+    )
 }
 
 /// Splits `content` into inclusive lines (preserving trailing newlines) wrapped for comparison.
@@ -198,7 +204,29 @@ pub fn comparison_lines_inclusive<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
-    wrap_lines(content.split_inclusive(|&c| c == b'\n'), params)
+    wrap_lines(
+        content
+            .split_inclusive(|&c| c == b'\n')
+            .map(|line| (line, line)),
+        params,
+    )
+}
+
+/// Like [`comparison_lines`], but lines are compared with their newlines, so a
+/// last line that lacks its newline differs from the same line with one.
+pub fn comparison_lines_with_newline<'a>(
+    content: &'a [u8],
+    params: &Params,
+) -> Vec<ComparisonLine<'a>> {
+    // `split_inclusive` would be simpler, but it is slower than `split`.
+    let mut start = 0;
+    let lines = content.split(|&c| c == b'\n').map(|raw| {
+        let end = content.len().min(start + raw.len() + 1);
+        let line = &content[start..end];
+        start = end;
+        (raw, line)
+    });
+    wrap_lines(lines, params)
 }
 
 impl<'a> std::ops::Deref for ComparisonLine<'a> {
@@ -212,40 +240,6 @@ impl<'a> PartialEq for ComparisonLine<'a> {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
     }
-}
-
-/// Compares lines like [`diff::slice`], except that when only one of two
-/// common lines lacks its newline, they are a deletion and an insertion.
-/// `expected_missing_nl` and `actual_missing_nl` tell whether the last line of
-/// each file lacks its newline.
-pub fn compare_lines<'a, 'b>(
-    expected: &'b [ComparisonLine<'a>],
-    actual: &'b [ComparisonLine<'a>],
-    expected_missing_nl: bool,
-    actual_missing_nl: bool,
-) -> Vec<diff::Result<&'b ComparisonLine<'a>>> {
-    let mut edits = diff::slice(expected, actual);
-    if expected_missing_nl || actual_missing_nl {
-        let is_last = |line, lines: &'b [ComparisonLine<'a>]| {
-            lines.last().is_some_and(|last| std::ptr::eq(line, last))
-        };
-        let change = edits.iter().rposition(|edit| match edit {
-            diff::Result::Both(old, new) => {
-                (expected_missing_nl && is_last(*old, expected))
-                    != (actual_missing_nl && is_last(*new, actual))
-            }
-            _ => false,
-        });
-        if let Some(index) = change {
-            if let diff::Result::Both(old, new) = edits[index] {
-                edits.splice(
-                    index..=index,
-                    [diff::Result::Left(old), diff::Result::Right(new)],
-                );
-            }
-        }
-    }
-    edits
 }
 
 /// Whether every line matches at least one of the `-I` patterns, so that a

@@ -97,13 +97,6 @@ pub struct Params {
 }
 
 impl Params {
-    /// Whether a last line without a newline still matches the same line
-    /// with one: true when white space is ignored, since the newline is
-    /// white space too.
-    pub fn newline_at_eof_is_white_space(&self) -> bool {
-        self.ignore_white_space != IgnoreWhiteSpace::None
-    }
-
     /// Whether lines are compared byte for byte: true unless an option that
     /// makes some differences in a line not count is given (-E, -i, -Z, -b
     /// or -w). It must check every option that `ComparisonLine::new` looks at.

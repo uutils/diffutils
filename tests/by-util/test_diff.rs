@@ -2101,6 +2101,23 @@ fn ignore_case_with_ignore_tab_expansion() {
         .no_stdout();
 }
 
+// The last lines match each other, since both lack their newline (#486).
+#[rstest]
+#[case::normal(&[], "0a1\n> a\n")]
+#[case::unified(&["-u"], "--- f\n+++ t\n@@ -1 +1,2 @@\n+a\n a\n\\ No newline at end of file\n")]
+#[case::context(&["-c"], "*** f\n--- t\n***************\n*** 1 ****\n--- 1,2 ----\n+ a\n  a\n\\ No newline at end of file\n")]
+#[case::ifdef(&["-D", "X"], "#ifdef X\na\n#endif /* X */\na\n")]
+fn missing_newline_matches_last_line(#[case] format: &[&str], #[case] expected: &str) {
+    let (at, ts) = at_and_ts!();
+    at.write("f", "a");
+    at.write("t", "a\na");
+    ts.ucmd()
+        .args(format)
+        .args(&["--label", "f", "--label", "t", "f", "t"])
+        .fails_with_code(1)
+        .stdout_is(expected);
+}
+
 #[test]
 fn unified_missing_newline_deletions_first() {
     let (at, ts) = at_and_ts!();

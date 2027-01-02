@@ -7,7 +7,7 @@ use std::io::Write;
 
 use crate::bre::Bre;
 use crate::params::Params;
-use crate::utils::{all_lines_match, comparison_lines, do_write_line, line_prefix};
+use crate::utils::{all_lines_match, comparison_lines_with_newline, do_write_line, line_prefix};
 
 #[derive(Debug, PartialEq)]
 struct Mismatch {
@@ -47,8 +47,8 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let mut results = Vec::new();
     let mut mismatch = Mismatch::new(line_number_expected, line_number_actual);
 
-    let mut expected_lines = comparison_lines(expected, params);
-    let mut actual_lines = comparison_lines(actual, params);
+    let mut expected_lines = comparison_lines_with_newline(expected, params);
+    let mut actual_lines = comparison_lines_with_newline(actual, params);
 
     debug_assert_eq!(b"".split(|&c| c == b'\n').count(), 1);
     // ^ means that underflow here is impossible
@@ -63,7 +63,6 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
         actual_lines.pop();
     }
 
-    let newline_matters = !params.newline_at_eof_is_white_space();
     for result in diff::slice(&expected_lines, &actual_lines) {
         match result {
             diff::Result::Left(str) => {
@@ -80,36 +79,15 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
                 mismatch.actual_missing_nl = line_number_actual > actual_lines_count;
                 line_number_actual += 1;
             }
-            diff::Result::Both(str1, str2) => {
-                match (
-                    newline_matters && line_number_expected > expected_lines_count,
-                    newline_matters && line_number_actual > actual_lines_count,
-                ) {
-                    (true, false) => {
-                        line_number_expected += 1;
-                        line_number_actual += 1;
-                        mismatch.expected.push(str1.to_vec());
-                        mismatch.expected_missing_nl = true;
-                        mismatch.actual.push(str2.to_vec());
-                    }
-                    (false, true) => {
-                        line_number_expected += 1;
-                        line_number_actual += 1;
-                        mismatch.actual.push(str2.to_vec());
-                        mismatch.actual_missing_nl = true;
-                        mismatch.expected.push(str1.to_vec());
-                    }
-                    (true, true) | (false, false) => {
-                        line_number_expected += 1;
-                        line_number_actual += 1;
-                        if !mismatch.actual.is_empty() || !mismatch.expected.is_empty() {
-                            results.push(mismatch);
-                            mismatch = Mismatch::new(line_number_expected, line_number_actual);
-                        } else {
-                            mismatch.line_number_expected = line_number_expected;
-                            mismatch.line_number_actual = line_number_actual;
-                        }
-                    }
+            diff::Result::Both(..) => {
+                line_number_expected += 1;
+                line_number_actual += 1;
+                if !mismatch.actual.is_empty() || !mismatch.expected.is_empty() {
+                    results.push(mismatch);
+                    mismatch = Mismatch::new(line_number_expected, line_number_actual);
+                } else {
+                    mismatch.line_number_expected = line_number_expected;
+                    mismatch.line_number_actual = line_number_actual;
                 }
             }
         }
