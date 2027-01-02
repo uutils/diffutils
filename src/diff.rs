@@ -214,6 +214,18 @@ pub fn compare_files(params: &Params, header: Option<&[u8]>) -> Outcome {
         ..params.clone()
     };
 
+    if params.brief
+        && matches!(
+            params.format,
+            Format::Normal | Format::Unified | Format::Context
+        )
+        && params.compares_lines_as_is()
+        && params.ignore_matching_lines.is_empty()
+    {
+        print_files_differ("Files", params);
+        return Outcome::Different;
+    }
+
     let mut ifdef_differs = false;
     // run diff
     let result: Vec<u8> = match params.format {
