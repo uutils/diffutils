@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use crate::params::Params;
-use crate::utils::{comparison_lines, do_write_line};
+use crate::utils::{comparison_lines_with_newline, do_write_line};
 
 fn write_lines(output: &mut Vec<u8>, lines: &[&[u8]], expand_tabs: bool, tabsize: usize) {
     for &line in lines {
@@ -68,11 +68,8 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
         .unwrap_or(b"");
     let mut output = Vec::new();
 
-    let mut expected_lines = comparison_lines(expected, params);
-    let mut actual_lines = comparison_lines(actual, params);
-
-    let expected_lines_count = expected_lines.len() - 1;
-    let actual_lines_count = actual_lines.len() - 1;
+    let mut expected_lines = comparison_lines_with_newline(expected, params);
+    let mut actual_lines = comparison_lines_with_newline(actual, params);
 
     if expected_lines.last().is_some_and(|l| l.raw.is_empty()) {
         expected_lines.pop();
@@ -81,44 +78,25 @@ pub fn diff(expected: &[u8], actual: &[u8], params: &Params) -> (Vec<u8>, bool) 
         actual_lines.pop();
     }
 
-    let mut line_number_expected = 1;
-    let mut line_number_actual = 1;
     let mut differs = false;
 
     let mut current_expected: Vec<&[u8]> = Vec::new();
     let mut current_actual: Vec<&[u8]> = Vec::new();
 
-    let newline_matters = !params.newline_at_eof_is_white_space();
     for result in diff::slice(&expected_lines, &actual_lines) {
         match result {
-            diff::Result::Left(line) => {
-                current_expected.push(line.raw);
-                line_number_expected += 1;
-            }
-            diff::Result::Right(line) => {
-                current_actual.push(line.raw);
-                line_number_actual += 1;
-            }
-            diff::Result::Both(line1, line2) => {
-                let (line1, line2) = (line1.raw, line2.raw);
-                let exp_missing_nl = line_number_expected > expected_lines_count;
-                let act_missing_nl = line_number_actual > actual_lines_count;
-                if newline_matters && exp_missing_nl != act_missing_nl {
-                    current_expected.push(line1);
-                    current_actual.push(line2);
-                } else {
-                    differs |= flush_hunk(
-                        &mut output,
-                        &mut current_expected,
-                        &mut current_actual,
-                        ifdef_name,
-                        params.expand_tabs,
-                        params.tabsize,
-                    );
-                    write_lines(&mut output, &[line1], params.expand_tabs, params.tabsize);
-                }
-                line_number_expected += 1;
-                line_number_actual += 1;
+            diff::Result::Left(line) => current_expected.push(line.raw),
+            diff::Result::Right(line) => current_actual.push(line.raw),
+            diff::Result::Both(line, _) => {
+                differs |= flush_hunk(
+                    &mut output,
+                    &mut current_expected,
+                    &mut current_actual,
+                    ifdef_name,
+                    params.expand_tabs,
+                    params.tabsize,
+                );
+                write_lines(&mut output, &[line.raw], params.expand_tabs, params.tabsize);
             }
         }
     }

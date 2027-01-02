@@ -201,6 +201,22 @@ pub fn comparison_lines_inclusive<'a>(
     wrap_lines(content.split_inclusive(|&c| c == b'\n'), params)
 }
 
+/// Like [`comparison_lines`], but lines are compared with their newlines, so a
+/// last line that lacks its newline differs from the same line with one.
+pub fn comparison_lines_with_newline<'a>(
+    content: &'a [u8],
+    params: &Params,
+) -> Vec<ComparisonLine<'a>> {
+    let mut lines = comparison_lines_inclusive(content, params);
+    for line in &mut lines {
+        line.raw = line.raw.strip_suffix(b"\n").unwrap_or(line.raw);
+    }
+    if content.is_empty() || content.ends_with(b"\n") {
+        lines.extend(comparison_lines(b"", params));
+    }
+    lines
+}
+
 impl<'a> std::ops::Deref for ComparisonLine<'a> {
     type Target = [u8];
     fn deref(&self) -> &Self::Target {
@@ -212,40 +228,6 @@ impl<'a> PartialEq for ComparisonLine<'a> {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
     }
-}
-
-/// Compares lines like [`diff::slice`], except that when only one of two
-/// common lines lacks its newline, they are a deletion and an insertion.
-/// `expected_missing_nl` and `actual_missing_nl` tell whether the last line of
-/// each file lacks its newline.
-pub fn compare_lines<'a, 'b>(
-    expected: &'b [ComparisonLine<'a>],
-    actual: &'b [ComparisonLine<'a>],
-    expected_missing_nl: bool,
-    actual_missing_nl: bool,
-) -> Vec<diff::Result<&'b ComparisonLine<'a>>> {
-    let mut edits = diff::slice(expected, actual);
-    if expected_missing_nl || actual_missing_nl {
-        let is_last = |line, lines: &'b [ComparisonLine<'a>]| {
-            lines.last().is_some_and(|last| std::ptr::eq(line, last))
-        };
-        let change = edits.iter().rposition(|edit| match edit {
-            diff::Result::Both(old, new) => {
-                (expected_missing_nl && is_last(*old, expected))
-                    != (actual_missing_nl && is_last(*new, actual))
-            }
-            _ => false,
-        });
-        if let Some(index) = change {
-            if let diff::Result::Both(old, new) = edits[index] {
-                edits.splice(
-                    index..=index,
-                    [diff::Result::Left(old), diff::Result::Right(new)],
-                );
-            }
-        }
-    }
-    edits
 }
 
 /// Whether every line matches at least one of the `-I` patterns, so that a

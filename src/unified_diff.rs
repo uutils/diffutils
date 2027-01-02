@@ -8,7 +8,7 @@ use std::io::Write;
 
 use crate::params::Params;
 use crate::utils::{
-    compare_lines, comparison_lines, do_write_line, is_ignored_change, line_prefix, max_hunk_gap,
+    comparison_lines_with_newline, do_write_line, is_ignored_change, line_prefix, max_hunk_gap,
 };
 use crate::utils::{get_modification_time, write_file_header, FunctionLineFinder, TimestampStyle};
 
@@ -86,8 +86,8 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
     let mut results = Vec::new();
     let mut mismatch = Mismatch::new(0, 0);
 
-    let mut expected_lines = comparison_lines(expected, params);
-    let mut actual_lines = comparison_lines(actual, params);
+    let mut expected_lines = comparison_lines_with_newline(expected, params);
+    let mut actual_lines = comparison_lines_with_newline(actual, params);
 
     debug_assert_eq!(b"".split(|&c| c == b'\n').count(), 1);
     // ^ means that underflow here is impossible
@@ -102,14 +102,7 @@ fn make_diff(expected: &[u8], actual: &[u8], params: &Params) -> Vec<Mismatch> {
         actual_lines.pop();
     }
 
-    // whether one file can lack the final newline and still match the other
-    let newline_matters = !params.newline_at_eof_is_white_space();
-    let edits = compare_lines(
-        &expected_lines,
-        &actual_lines,
-        newline_matters && expected_lines.len() as u32 > expected_lines_count,
-        newline_matters && actual_lines.len() as u32 > actual_lines_count,
-    );
+    let edits = diff::slice(&expected_lines, &actual_lines);
     for (index, edit) in edits.iter().enumerate() {
         let is_change = !matches!(edit, diff::Result::Both(..));
         if is_change && lines_since_mismatch > 0 {
