@@ -38,6 +38,20 @@ pub enum MissingFile {
     EmptyIfFirst,
 }
 
+/// How much white space to ignore when comparing lines (`-Z`, `-b`, `-w`).
+/// Each level also ignores what the levels before it ignore.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord)]
+pub enum IgnoreWhiteSpace {
+    #[default]
+    None,
+    /// `-Z`: white space at the end of a line.
+    Trailing,
+    /// `-b`: also changes in the amount of white space.
+    Change,
+    /// `-w`: all white space.
+    All,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Params {
     pub executable: OsString,
@@ -68,6 +82,7 @@ pub struct Params {
     /// (`-S`).
     pub starting_file: Option<OsString>,
     pub ignore_case: bool,
+    pub ignore_white_space: IgnoreWhiteSpace,
     pub ignore_file_name_case: bool,
     pub no_dereference: bool,
     /// Set when `from` did not exist and was compared as an empty file.
@@ -77,9 +92,27 @@ pub struct Params {
     pub from_label: Option<OsString>,
     pub to_label: Option<OsString>,
     pub ifdef_name: Option<OsString>,
+    /// Set by `-v` and `--version`: print the version and exit.
+    pub version: bool,
 }
 
 impl Params {
+    /// Whether a last line without a newline still matches the same line
+    /// with one: true when white space is ignored, since the newline is
+    /// white space too.
+    pub fn newline_at_eof_is_white_space(&self) -> bool {
+        self.ignore_white_space != IgnoreWhiteSpace::None
+    }
+
+    /// Whether lines are compared byte for byte: true unless an option that
+    /// makes some differences in a line not count is given (-E, -i, -Z, -b
+    /// or -w). It must check every option that `ComparisonLine::new` looks at.
+    pub fn compares_lines_as_is(&self) -> bool {
+        !self.ignore_tab_expansion
+            && !self.ignore_case
+            && self.ignore_white_space == IgnoreWhiteSpace::None
+    }
+
     /// The names to show for the from-file and the to-file: their labels if
     /// given, else their paths.
     pub fn names(&self) -> (&OsString, &OsString) {
@@ -119,6 +152,7 @@ impl Default for Params {
             recursive: false,
             starting_file: None,
             ignore_case: false,
+            ignore_white_space: IgnoreWhiteSpace::None,
             ignore_file_name_case: false,
             no_dereference: false,
             from_missing: false,
@@ -126,6 +160,7 @@ impl Default for Params {
             from_label: None,
             to_label: None,
             ifdef_name: None,
+            version: false,
         }
     }
 }
@@ -236,6 +271,10 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
             params.report_identical_files = true;
             continue;
         }
+        if param == "-v" || param == "--version" {
+            params.version = true;
+            return Ok((params, args));
+        }
         if param == "-q" || param == "--brief" {
             params.brief = true;
             continue;
@@ -318,6 +357,16 @@ pub fn parse_params<I: Iterator<Item = OsString>>(
         }
         if param == "--no-ignore-case" {
             params.ignore_case = false;
+            continue;
+        }
+        let white_space = match param.to_str() {
+            Some("-Z" | "--ignore-trailing-space") => Some(IgnoreWhiteSpace::Trailing),
+            Some("-b" | "--ignore-space-change") => Some(IgnoreWhiteSpace::Change),
+            Some("-w" | "--ignore-all-space") => Some(IgnoreWhiteSpace::All),
+            _ => None,
+        };
+        if let Some(white_space) = white_space {
+            params.ignore_white_space = params.ignore_white_space.max(white_space);
             continue;
         }
         if param == "--ignore-file-name-case" {
@@ -832,6 +881,9 @@ mod tests {
         &["--report-identical-files", "foo", "bar"],
         Params { report_identical_files: true, ..foo_bar() },
     )]
+    #[case::version_short(&["-v"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_long(&["--version"], Params { version: true, executable: os("diff"), ..Default::default() })]
+    #[case::version_before_invalid(&["--version", "--invalid"], Params { version: true, executable: os("diff"), ..Default::default() })]
     #[case::brief_short(&["-q", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::brief_long(&["--brief", "foo", "bar"], Params { brief: true, ..foo_bar() })]
     #[case::text_short(&["-a", "old.bin", "new.bin"], Params { text: true, ..operands("old.bin", "new.bin") })]
@@ -1144,6 +1196,25 @@ mod tests {
             let params = parse_params(args.map(os).peekable()).unwrap();
             assert_eq!(params.ignore_case, expected);
         }
+    }
+
+    // The most white space any option ignores wins, whatever the order.
+    #[rstest]
+    #[case::none(&[], IgnoreWhiteSpace::None)]
+    #[case::trailing(&["-Z"], IgnoreWhiteSpace::Trailing)]
+    #[case::trailing_long(&["--ignore-trailing-space"], IgnoreWhiteSpace::Trailing)]
+    #[case::change(&["-b"], IgnoreWhiteSpace::Change)]
+    #[case::change_long(&["--ignore-space-change"], IgnoreWhiteSpace::Change)]
+    #[case::all(&["-w"], IgnoreWhiteSpace::All)]
+    #[case::all_long(&["--ignore-all-space"], IgnoreWhiteSpace::All)]
+    #[case::change_then_trailing(&["-b", "-Z"], IgnoreWhiteSpace::Change)]
+    #[case::all_then_change(&["-w", "-b"], IgnoreWhiteSpace::All)]
+    fn ignore_white_space(#[case] args: &[&str], #[case] expected: IgnoreWhiteSpace) {
+        let args = std::iter::once("diff")
+            .chain(args.iter().copied())
+            .chain(["foo", "bar"]);
+        let params = parse_params(args.map(os).peekable()).unwrap();
+        assert_eq!(params.ignore_white_space, expected);
     }
 
     #[rstest]
