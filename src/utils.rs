@@ -170,27 +170,33 @@ fn ignore_case_is_posix(params: &Params) -> bool {
 
 /// Wraps `lines` for comparison according to `params`.
 fn wrap_lines<'a>(
-    lines: impl Iterator<Item = &'a [u8]>,
+    lines: impl Iterator<Item = (&'a [u8], &'a [u8])>,
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
     // Usually nothing is ignored; check that once per file, not per line.
     if params.compares_lines_as_is() {
         return lines
-            .map(|raw| ComparisonLine {
+            .map(|(raw, line)| ComparisonLine {
                 raw,
-                key: Cow::Borrowed(raw),
+                key: Cow::Borrowed(line),
             })
             .collect();
     }
     let posix = ignore_case_is_posix(params);
     lines
-        .map(|line| ComparisonLine::new(line, params, posix))
+        .map(|(raw, line)| ComparisonLine {
+            raw,
+            ..ComparisonLine::new(line, params, posix)
+        })
         .collect()
 }
 
 /// Splits `content` into lines wrapped for comparison according to `params`.
 pub fn comparison_lines<'a>(content: &'a [u8], params: &Params) -> Vec<ComparisonLine<'a>> {
-    wrap_lines(content.split(|&c| c == b'\n'), params)
+    wrap_lines(
+        content.split(|&c| c == b'\n').map(|line| (line, line)),
+        params,
+    )
 }
 
 /// Splits `content` into inclusive lines (preserving trailing newlines) wrapped for comparison.
@@ -198,7 +204,12 @@ pub fn comparison_lines_inclusive<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
-    wrap_lines(content.split_inclusive(|&c| c == b'\n'), params)
+    wrap_lines(
+        content
+            .split_inclusive(|&c| c == b'\n')
+            .map(|line| (line, line)),
+        params,
+    )
 }
 
 /// Like [`comparison_lines`], but lines are compared with their newlines, so a
@@ -207,14 +218,15 @@ pub fn comparison_lines_with_newline<'a>(
     content: &'a [u8],
     params: &Params,
 ) -> Vec<ComparisonLine<'a>> {
-    let mut lines = comparison_lines_inclusive(content, params);
-    for line in &mut lines {
-        line.raw = line.raw.strip_suffix(b"\n").unwrap_or(line.raw);
-    }
-    if content.is_empty() || content.ends_with(b"\n") {
-        lines.extend(comparison_lines(b"", params));
-    }
-    lines
+    // `split_inclusive` would be simpler, but it is slower than `split`.
+    let mut start = 0;
+    let lines = content.split(|&c| c == b'\n').map(|raw| {
+        let end = content.len().min(start + raw.len() + 1);
+        let line = &content[start..end];
+        start = end;
+        (raw, line)
+    });
+    wrap_lines(lines, params)
 }
 
 impl<'a> std::ops::Deref for ComparisonLine<'a> {
